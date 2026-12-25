@@ -29,6 +29,26 @@ test('uploads notes as Markdown files and brings them to a second device', async
   await expect(app.text).toContainText('bread');
 });
 
+test('takes over what was changed in Google Docs, but not the layout', async ({
+  app,
+  newDevice,
+  google,
+}) => {
+  await app.write('Shopping', 'Milk\nBread\n\n```\n1  2\n```');
+  await app.connect();
+  google.drive.write('Shopping.md', 'Milk Rye bread\n\n&nbsp;\n\n```\n1  2\n```');
+
+  // This one has never seen the note as it was before.
+  const phone = await newDevice();
+  await phone.open();
+  await phone.connect();
+  await phone.openNote('Shopping');
+  expect(await phone.source()).toBe('Milk\nRye bread\n\n```\n1  2\n```');
+  await app.syncNow();
+  await app.openNote('Shopping');
+  expect(await app.source()).toBe(await phone.source());
+});
+
 test.describe('two people typing in the same note at the same time', () => {
   let phone: Device;
 

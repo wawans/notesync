@@ -11,6 +11,7 @@ import {
   SEED_REV,
   type SyncedFolder,
   type SyncedNote,
+  type SyncedText,
 } from '../library/types.ts';
 import {
   type DriveClient,
@@ -20,6 +21,8 @@ import {
   type RemoteChange,
   type RemoteFile,
 } from './drive.ts';
+import { keepLayout } from './layout.ts';
+import { md5 } from './md5.ts';
 import { mergeText } from './merge.ts';
 
 const DOWNLOADS_AT_ONCE = 6;
@@ -509,13 +512,34 @@ export class SyncEngine {
     });
   }
 
+  /**
+   * The text of a file. An edit in Google Docs changes the layout of the whole note, so there it
+   * takes the text that NoteSync has written last to tell what is new. It is the same one for every
+   * device, no matter which of them were there when it was written.
+   */
+  async #download(remote: RemoteFile, known: SyncedText | null): Promise<string> {
+    const { id, written } = remote;
+    const text = await this.#drive.download(id);
+    if (written === null || md5(text) === written) return text;
+    const agreed = known?.agreed ?? '';
+    const own = [agreed, known?.uploading ?? ''].find((each) => md5(each) === written);
+    const before = own ?? (await this.#drive.downloadEarlier(id, written)) ?? agreed;
+    try {
+      return keepLayout(before, text);
+    } catch (error) {
+      // An odd layout must never keep a note from being synced.
+      console.error('Could not restore the layout', error);
+      return text;
+    }
+  }
+
   async #pullNewNote(remote: RemoteFile, folderIds: Map<string, Id | null>): Promise<void> {
     const folderId = folderIds.get(remote.parentId ?? '');
     if (folderId === undefined) {
       this.#incomplete = true;
       return;
     }
-    const content = await this.#drive.download(remote.id);
+    const content = await this.#download(remote, null);
     const library = this.#library;
     library.transact(() => {
       const title = titleFromFileName(remote.name);
@@ -583,8 +607,8 @@ export class SyncEngine {
       return false;
     }
     const hasNewText = before?.md5 !== remote.md5;
-    const theirs = hasNewText ? await this.#drive.download(remote.id) : null;
     const texts = hasNewText ? await library.syncedText(id) : null;
+    const theirs = hasNewText ? await this.#download(remote, texts) : null;
 
     // No waiting from here on: the note cannot change while we compare and update it.
     return library.transact(() => {

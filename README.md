@@ -97,6 +97,7 @@ NoteSync creates a folder called "NoteSync" in your Drive. Folders and notes loo
 
 - NoteSync may only see files that it has created itself. Files that you add to the folder in Drive stay invisible to it. Import them in the settings instead.
 - Some desktop editors replace a file when they save it. For NoteSync that is a deleted note and a file it can't see.
+- Google Docs can open and edit the notes in your Drive. For one changed word, Docs writes the whole file in a layout of its own: it joins lines, adds backslashes and puts `&nbsp;` lines around code blocks. NoteSync takes over what was changed there and leaves the rest as you wrote it. The file itself gets its layout back with the next change in NoteSync.
 - Safari deletes the data of websites that were not opened for 7 days. Connect Google Drive, or add NoteSync to the Home Screen, where this does not apply. As long as notes exist only in the browser, NoteSync points it out and offers a backup.
 - Notes can show pictures from the web, but NoteSync does not store picture files.
 - The server keeps no data. The connection to Google is an encrypted cookie in each browser. "Disconnect" ends it for that browser. To withdraw the permission for all of them, open the [connections of your Google account](https://myaccount.google.com/connections).

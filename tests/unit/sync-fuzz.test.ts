@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Id } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
+import { md5 } from '../../src/sync/md5.ts';
 import { Device } from '../support/device.ts';
 import { FakeDrive, type Fault } from '../support/fake-drive.ts';
 import { RealDrive } from '../support/real-drive.ts';
@@ -39,9 +40,18 @@ function edit(random: Random, content: string, word: string): string {
   const lines = content.split('\n');
   const at = random.int(lines.length);
   if (random.chance(0.4)) lines.splice(at, 0, word);
+  else if (random.chance(0.2)) lines.splice(at, 0, '', word, '');
   else lines[at] = random.chance(0.5) ? `${lines[at]} ${word}` : `${word} ${lines[at]}`;
   return lines.join('\n');
 }
+
+/** What Google Docs leaves of the layout: every paragraph is one line. */
+const asDocs = (text: string): string =>
+  text
+    .trim()
+    .split(/\n{2,}/)
+    .map((paragraph) => paragraph.replace(/\s+/g, ' '))
+    .join('\n\n');
 
 function act(random: Random, { library }: Device, journal: Journal): void {
   const { notes, folders } = library.getSnapshot();
@@ -115,9 +125,11 @@ async function meddle(random: Random, drive: FakeDrive | RealDrive, journal: Jou
       if (target) await drive.move(file.id, target.id);
       return;
     }
-    default:
-      if (isNote)
-        await drive.write(file.id, edit(random, await drive.read(file.id), journal.add()));
+    default: {
+      if (!isNote) return;
+      const text = edit(random, await drive.read(file.id), journal.add());
+      await drive.write(file.id, random.chance(0.5) ? asDocs(text) : text);
+    }
   }
 }
 
@@ -178,7 +190,10 @@ async function run(seed: number): Promise<void> {
     .map(({ path, text, appProperties }) => {
       const inside = path.replace('NoteSync/', '');
       if (text === null) return `${inside}/`;
-      return `${inside.replace(/\.md$/, '')}${appProperties?.pinned ? ' *' : ''} = ${text}`;
+      const entry = `${inside.replace(/\.md$/, '')}${appProperties?.pinned ? ' *' : ''} = ${text}`;
+      if (appProperties?.written === md5(text)) return entry;
+      // Devices see through the layout of Google Docs, but leave it there.
+      return first?.find((shown) => asDocs(shown) === asDocs(entry)) ?? entry;
     });
   expect(inDrive.sort()).toEqual(first);
 

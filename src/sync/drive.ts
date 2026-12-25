@@ -1,4 +1,5 @@
 import { newId } from '../library/ids.ts';
+import { md5 } from './md5.ts';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -68,6 +69,11 @@ export interface RemoteFile {
   createdAt: number;
   modifiedAt: number;
   pinned: boolean;
+  /**
+   * The MD5 of the text that NoteSync has written last. Other programs leave this as it is when they
+   * change the file, which gives them away.
+   */
+  written: string | null;
 }
 
 export interface RemoteChange {
@@ -129,6 +135,7 @@ function toRemoteFile(file: FileResource, rootMark: string): RemoteFile {
     createdAt: Date.parse(file.createdTime),
     modifiedAt: Date.parse(file.modifiedTime),
     pinned: file.appProperties?.pinned === '1',
+    written: file.appProperties?.written ?? null,
   };
 }
 
@@ -288,12 +295,30 @@ export class DriveClient {
     }
   }
 
-  async download(fileId: string): Promise<string> {
-    const text = await this.#request(`${API}/files/${fileId}?alt=media`, {}, (response) =>
+  async #text(path: string): Promise<string> {
+    const text = await this.#request(`${API}/files/${path}?alt=media`, {}, (response) =>
       response.text(),
     );
     // The editor works with \n, so Windows line endings would show up as phantom changes.
     return text.replace(/\r\n?/g, '\n');
+  }
+
+  download(fileId: string): Promise<string> {
+    return this.#text(fileId);
+  }
+
+  /** What was in the file before. Drive forgets that after 30 days, or sooner if a lot happens. */
+  async downloadEarlier(fileId: string, checksum: string): Promise<string | null> {
+    try {
+      const { revisions } = await this.#json<{ revisions: { id: string; md5Checksum?: string }[] }>(
+        `${API}/files/${fileId}/revisions?pageSize=1000&fields=revisions(id,md5Checksum)`,
+      );
+      const match = revisions.find(({ md5Checksum }) => md5Checksum === checksum);
+      return match ? await this.#text(`${fileId}/revisions/${match.id}`) : null;
+    } catch (error) {
+      if (error instanceof DriveError && !error.isRetryable) return null;
+      throw error;
+    }
   }
 
   async generateIds(count: number): Promise<string[]> {
@@ -340,7 +365,10 @@ export class DriveClient {
           parents: [file.parentId],
           createdTime: new Date(file.createdAt).toISOString(),
           modifiedTime: new Date(file.modifiedAt).toISOString(),
-          appProperties: file.pinned ? { pinned: '1' } : undefined,
+          appProperties: {
+            pinned: file.pinned ? '1' : undefined,
+            written: md5(file.content),
+          },
         },
         file.content,
       ),
@@ -357,8 +385,14 @@ export class DriveClient {
       name: patch.name,
       trashed: patch.trashed,
       modifiedTime: patch.text && new Date(patch.text.modifiedAt).toISOString(),
-      // Null removes the property.
-      appProperties: patch.pinned === undefined ? undefined : { pinned: patch.pinned ? '1' : null },
+      appProperties:
+        patch.pinned === undefined && !patch.text
+          ? undefined
+          : {
+              // Null removes the property.
+              pinned: patch.pinned === undefined ? undefined : patch.pinned ? '1' : null,
+              written: patch.text && md5(patch.text.content),
+            },
     };
     if (!patch.text) {
       return this.#file(`${API}/files/${fileId}?${params}`, { method: 'PATCH', ...json(metadata) });

@@ -1,8 +1,9 @@
 import { describe, expect } from 'vitest';
-import { SEED_REV } from '../../src/library/types.ts';
+import { isNoteDirty, SEED_REV } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
 import { RootMissingError } from '../../src/sync/engine.ts';
 import type { Device } from '../support/device.ts';
+import { googleDocsFile } from '../support/google-docs.ts';
 import { test } from '../support/sync-test.ts';
 
 /** Puts one note on both devices. */
@@ -302,6 +303,105 @@ describe('edits on two devices', () => {
     await laptop.sync();
     expect(phone.outline()).toEqual(['B/', 'B/A/']);
     expect(laptop.outline()).toEqual(phone.outline());
+  });
+});
+
+describe('edits in Google Docs', () => {
+  const before = googleDocsFile('typed-word.md');
+  const after = googleDocsFile('typed-word.docs.md');
+  const withWord = (text: string) =>
+    text.replace('after this colon:', 'after this colon: NoteSync');
+
+  test('brings the change to every device, but not the new layout', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    await share({ laptop, phone }, 'Plan', before);
+    await drive.write('Plan.md', after);
+    await laptop.sync();
+    await phone.sync();
+    expect(laptop.note('Plan').content).toBe(withWord(before));
+    expect(phone.note('Plan').content).toBe(withWord(before));
+    // Someone may still be typing in Docs, so the layout alone is no reason to write to Drive.
+    expect(isNoteDirty(laptop.note('Plan'))).toBe(false);
+    expect((await drive.find('Plan.md')).content).toBe(after);
+
+    laptop.library.setContent(laptop.note('Plan').id, `${withWord(before)}\nMore`);
+    await laptop.sync();
+    await phone.sync();
+    expect((await drive.find('Plan.md')).content).toBe(`${withWord(before)}\nMore`);
+    expect(phone.note('Plan').content).toBe(`${withWord(before)}\nMore`);
+  });
+
+  test('goes together with an edit made here at the same time', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    await share({ laptop, phone }, 'Plan', before);
+    const own = before
+      .replace('- dash two\n', '- dash two\n- dash three\n')
+      .replace('|     1 |', '|     7 |')
+      .replace('The last line', 'The very last line');
+    laptop.library.setContent(laptop.note('Plan').id, own);
+    await drive.write('Plan.md', after);
+    expect((await laptop.sync()).conflicts).toEqual([]);
+    await phone.sync();
+    expect(laptop.note('Plan').content).toBe(withWord(own));
+    expect(phone.note('Plan').content).toBe(withWord(own));
+  });
+
+  test('looks the same on a device that does not know the note yet', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    laptop.library.createNote({ title: 'Plan', content: before });
+    await laptop.sync();
+    await drive.write('Plan.md', `${after}\n\n\\#idea`);
+    await phone.sync();
+    expect(phone.note('Plan').content).toBe(`${withWord(before)}\n\n#idea`);
+  });
+
+  test('keeps the lines that a device has not heard of before', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    await share({ laptop, phone }, 'Shopping', 'Milk\nBread');
+    laptop.library.setContent(laptop.note('Shopping').id, 'Milk\nBread\n\nApples\nPears');
+    await laptop.sync();
+    await drive.write('Shopping.md', 'Milk Bread\n\nApples Plums Pears');
+    await phone.sync();
+    await laptop.sync();
+    expect(phone.note('Shopping').content).toBe('Milk\nBread\n\nApples Plums\nPears');
+    expect(laptop.note('Shopping').content).toBe(phone.note('Shopping').content);
+  });
+
+  test('goes by what this device knows when Drive has forgotten the earlier text', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    await share({ laptop, phone }, 'Shopping', 'Milk\nBread');
+    laptop.library.setContent(laptop.note('Shopping').id, 'Milk\nBread\n\nApples\nPears');
+    await laptop.sync();
+    await drive.write('Shopping.md', 'Milk Bread\n\nApples Plums Pears');
+    await drive.forgetEarlier('Shopping.md');
+    await phone.sync();
+    expect(phone.note('Shopping').content).toBe('Milk\nBread\n\nApples Plums Pears');
+  });
+
+  test('a layout that was changed on purpose on another device counts', async ({
+    laptop,
+    phone,
+  }) => {
+    await share({ laptop, phone }, 'Plan', 'Milk\nBread');
+    phone.library.setContent(phone.note('Plan').id, 'Milk Bread');
+    await phone.sync();
+    await laptop.sync();
+    expect(laptop.note('Plan').content).toBe('Milk Bread');
   });
 });
 

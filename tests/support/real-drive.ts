@@ -193,6 +193,13 @@ export class RealDrive {
     this.#expect((await response.json()) as { id: string; version: string });
   }
 
+  /** Deletes earlier versions, as Drive does by itself after 30 days. */
+  async forgetEarlier(file: string): Promise<void> {
+    const path = `${API}/files/${await this.#pick(file)}/revisions`;
+    const { revisions } = await ask<{ revisions: { id: string }[] }>(path);
+    for (const { id } of revisions.slice(0, -1)) await ask(`${path}/${id}`, 'DELETE');
+  }
+
   async rename(file: string, name: string): Promise<void> {
     await this.#patch(file, { name });
   }

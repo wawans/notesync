@@ -17,7 +17,11 @@ interface StoredFile {
   createdTime: string;
   modifiedTime: string;
   appProperties: Record<string, string>;
+  /** Every text it ever had, up to the current one. */
+  revisions: { id: string; content: string }[];
 }
+
+const md5 = (text: string): string => createHash('md5').update(text).digest('hex');
 
 /**
  * What goes wrong with a request:
@@ -168,6 +172,12 @@ export class FakeDrive {
     this.#write(this.#pick(file), { content, modifiedTime: this.#now() });
   }
 
+  /** What Drive does with earlier versions after 30 days. */
+  forgetEarlier(file: string): void {
+    const { revisions } = this.#pick(file);
+    revisions.splice(0, revisions.length - 1);
+  }
+
   rename(file: string, name: string): void {
     this.#touch(this.#pick(file), { name });
   }
@@ -210,6 +220,7 @@ export class FakeDrive {
       createdTime: now,
       modifiedTime: now,
       appProperties: {},
+      revisions: [],
       ...file,
     };
     this.files.set(created.id, created);
@@ -276,12 +287,23 @@ export class FakeDrive {
     if (path === '/files' && method === 'GET') return this.#listFiles(query);
     if (path === '/files' && method === 'POST') return this.#create(...this.#body(init, isUpload));
 
-    const id = /^\/files\/([\w-]+)$/.exec(path)?.[1];
+    const [, id, isEarlier, revisionId] =
+      /^\/files\/([\w-]+)(\/revisions(?:\/(\w+))?)?$/.exec(path) ?? [];
     if (!id) throw new HttpError(404, 'notFound');
     const file = this.#file(id);
+    if (isEarlier && method === 'GET') return this.#revision(file, revisionId);
     if (method === 'GET') return query.get('alt') === 'media' ? file.content : this.#resource(file);
     if (method === 'PATCH') return this.#update(file, query, ...this.#body(init, isUpload));
     throw new HttpError(405, 'methodNotAllowed');
+  }
+
+  #revision({ revisions }: StoredFile, id: string | undefined): unknown {
+    if (!id) {
+      return { revisions: revisions.map((each) => ({ ...each, md5Checksum: md5(each.content) })) };
+    }
+    const revision = revisions.find((each) => each.id === id);
+    if (!revision) throw new HttpError(404, 'notFound');
+    return revision.content;
   }
 
   #body(init: RequestInit, isUpload: boolean): [Record<string, unknown>, string | null] {
@@ -396,8 +418,7 @@ export class FakeDrive {
       explicitlyTrashed: file.explicitlyTrashed,
       trashedTime: file.trashedTime ?? undefined,
       version: String(file.version),
-      md5Checksum:
-        file.content === null ? undefined : createHash('md5').update(file.content).digest('hex'),
+      md5Checksum: file.content === null ? undefined : md5(file.content),
       createdTime: file.createdTime,
       modifiedTime: file.modifiedTime,
       appProperties: Object.keys(file.appProperties).length > 0 ? file.appProperties : undefined,
@@ -445,7 +466,9 @@ export class FakeDrive {
   /** New text gets a second version a moment later, without anyone doing anything. */
   #write(file: StoredFile, patch: Partial<StoredFile>): void {
     this.#touch(file, patch);
-    if (file.content !== null) this.#later(() => this.files.has(file.id) && this.#touch(file, {}));
+    if (file.content === null) return;
+    file.revisions.push({ id: randomBytes(12).toString('hex'), content: file.content });
+    this.#later(() => this.files.has(file.id) && this.#touch(file, {}));
   }
 
   #touch(file: StoredFile, patch: Partial<StoredFile>): void {

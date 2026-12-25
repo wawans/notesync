@@ -70,7 +70,7 @@ const test = base.extend<Fixtures>({
 });
 
 /** What the simulated Drive cannot tell: whether browsers are allowed to do all of this. */
-test('two browsers keep the same notes', async ({ drive, newDevice }) => {
+test('all browsers keep the same notes', async ({ drive, newDevice }) => {
   test.setTimeout(150_000);
   const laptop = await newDevice();
   const problems: string[] = [];
@@ -81,14 +81,14 @@ test('two browsers keep the same notes', async ({ drive, newDevice }) => {
   laptop.page.on('response', (response) => hosts.add(new URL(response.url()).hostname));
 
   const title = 'Grüße: “one” & two';
-  await laptop.write(title, '- [ ] Äpfel 🍏\n- two');
+  await laptop.write(title, 'Für\nmorgen\n\n- [ ] Äpfel 🍏\n- two');
   await laptop.synced();
   expect(await drive.paths()).toEqual([
     'NoteSync/',
     `NoteSync/${title}.md`,
     'NoteSync/Welcome to NoteSync.md',
   ]);
-  expect((await drive.find(`${title}.md`)).content).toBe('- [ ] Äpfel 🍏\n- two');
+  expect((await drive.find(`${title}.md`)).content).toBe('Für\nmorgen\n\n- [ ] Äpfel 🍏\n- two');
 
   const phone = await newDevice();
   await phone.openNote(title);
@@ -97,6 +97,12 @@ test('two browsers keep the same notes', async ({ drive, newDevice }) => {
   await phone.synced();
   await laptop.syncNow();
   await expect(laptop.text).toContainText('three');
+
+  // Google Docs joins lines. A browser that is new here finds out from an earlier version.
+  await drive.write(`${title}.md`, 'Für morgen früh\n\n- [ ] Äpfel 🍏  \n- two  \n- three');
+  const tablet = await newDevice();
+  await tablet.openNote(title);
+  expect(await tablet.source()).toBe('Für\nmorgen früh\n\n- [ ] Äpfel 🍏\n- two\n- three');
 
   // Someone works on the file with another program, and it is a long one.
   const long = `${'A line of text with some words in it. '.repeat(10)}\n`.repeat(4000);
