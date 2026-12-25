@@ -48,6 +48,7 @@ import { hrefOf, navigate, type Route, type View } from '@/app/route.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
 import { displayTitle } from '@/library/names.ts';
 import { type Id, isNoteDirty, type Note } from '@/library/types.ts';
+import { OnlyHereCard } from './OnlyHereCard.tsx';
 import { dragProps } from './Sidebar.tsx';
 import {
   ActionMenu,
@@ -440,6 +441,7 @@ export function NoteList({
           </p>
         </div>
       </div>
+      <OnlyHereCard />
     </section>
   );
 }

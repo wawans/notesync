@@ -2,7 +2,9 @@ import type { Library } from '@/library/library.ts';
 import { type Note, SEED_REV } from '@/library/types.ts';
 import { keyLabel } from './platform.ts';
 
-const WELCOME = `This is a note. Change it as you like, or move it to the trash when you are done with it.
+const TITLE = 'Welcome to NoteSync';
+
+const TEXT = `This is a note. Change it as you like, or move it to the trash when you are done with it.
 
 ## Four ways to look at a note
 
@@ -45,5 +47,10 @@ export async function addWelcomeNote(library: Library): Promise<Note | null> {
   if (await library.getMeta<boolean>('welcomed')) return null;
   await library.setMeta('welcomed', true);
   if (library.notes.size > 0) return null;
-  return library.createNote({ title: 'Welcome to NoteSync', content: WELCOME, rev: SEED_REV });
+  return library.createNote({ title: TITLE, content: TEXT, rev: SEED_REV });
+}
+
+/** How much someone has written. Trying things out in the welcome note hardly counts. */
+export function countOwnLetters({ title, content }: Note): number {
+  return title === TITLE ? Math.abs(content.length - TEXT.length) : title.length + content.length;
 }
