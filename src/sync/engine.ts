@@ -9,6 +9,7 @@ import {
   isNoteDirty,
   type Note,
   SEED_REV,
+  type SyncedFolder,
   type SyncedNote,
 } from '../library/types.ts';
 import {
@@ -21,9 +22,10 @@ import {
 } from './drive.ts';
 import { mergeText } from './merge.ts';
 
-export const ROOT_NAME = 'NoteSync';
 const DOWNLOADS_AT_ONCE = 6;
 const UPLOADS_AT_ONCE = 4;
+/** Drive's change log should be all it takes. This is in case it ever leaves something out. */
+const COMPARE_ALL_EVERY = 60 * 60_000;
 const STATE_KEY = 'drive';
 
 /** What a device remembers about its Drive connection between sessions. */
@@ -35,6 +37,8 @@ export interface DriveState {
   rootId: string | null;
   /** Position in Drive's change log. Null forces a full comparison. */
   pageToken: string | null;
+  /** When everything was compared the last time. */
+  comparedAt?: number;
   lastSyncedAt: number | null;
 }
 
@@ -60,12 +64,48 @@ export interface SyncReport {
 /** The NoteSync folder is gone from Drive while notes here still belong to it. */
 export class RootMissingError extends Error {}
 
-interface RemoteTree {
+/** What is in the NoteSync folder. */
+class RemoteTree {
   /** Parents before children. */
-  folders: RemoteFile[];
-  files: RemoteFile[];
+  readonly folders: RemoteFile[] = [];
+  readonly files: RemoteFile[] = [];
   /** Files we knew that no longer exist or left the NoteSync folder. */
-  gone: Set<string>;
+  readonly gone = new Set<string>();
+  /** Every folder in here, and whether it is in the trash. */
+  readonly #isTrashed: Map<string, boolean>;
+
+  constructor(rootId: string) {
+    this.#isTrashed = new Map([[rootId, false]]);
+  }
+
+  /**
+   * Returns null for a file in none of the folders so far. Otherwise corrects what it says about
+   * the trash: files hear about their folder late, so what counts is the way up to the top.
+   */
+  add(file: RemoteFile): RemoteFile | null {
+    const isParentTrashed = this.#isTrashed.get(file.parentId ?? '');
+    if (isParentTrashed === undefined) return null;
+    const entry = { ...file, trashed: isParentTrashed || file.explicitlyTrashed };
+    if (file.isFolder) {
+      this.#isTrashed.set(file.id, entry.trashed);
+      this.folders.push(entry);
+    } else if (file.isMarkdown) {
+      this.files.push(entry);
+    }
+    return entry;
+  }
+
+  /** True when the change log told about something that the listings did not show yet. */
+  isBehind(changes: readonly RemoteChange[]): boolean {
+    const versions = new Map(
+      [...this.folders, ...this.files].map(({ id, version }) => [id, version]),
+    );
+    return changes.some(({ fileId, file }) => {
+      if (!file || file.trashed || this.gone.has(fileId)) return false;
+      const version = versions.get(fileId);
+      return version === undefined || isOlder(version, file.version);
+    });
+  }
 }
 
 async function pool<T>(items: Iterable<T>, size: number, work: (item: T) => Promise<void>) {
@@ -135,14 +175,18 @@ export class SyncEngine {
     this.#incomplete = false;
     this.#rootId = state.rootId ?? '';
 
-    const news = full ? null : await this.#changesSince(state);
-    let pageToken = news?.nextToken ?? null;
-    if (!news || news.relevant) {
+    const log = await this.#readLog(state);
+    const news = log ? this.#newsIn(log.changes) : [];
+    let pageToken = log?.nextToken ?? null;
+    let { comparedAt = 0 } = state;
+    const isDue = Math.abs(Date.now() - comparedAt) > COMPARE_ALL_EVERY;
+    if (full || isDue || !log || news.length > 0) {
+      comparedAt = Date.now();
       // Taken before looking, so that changes made meanwhile show up next time.
-      pageToken = await this.#drive.startPageToken();
+      pageToken ??= await this.#drive.startPageToken();
       this.#rootId = await this.#findRoot(state.rootId);
       await this.writeState({ ...state, rootId: this.#rootId, pageToken: null });
-      await this.#pull();
+      await this.#pull(news);
     }
 
     this.#library.transact(() => this.#settleFolders());
@@ -155,6 +199,7 @@ export class SyncEngine {
       ...state,
       rootId: this.#rootId,
       pageToken: this.#incomplete ? null : pageToken,
+      comparedAt,
       lastSyncedAt: Date.now(),
     });
     return this.#report;
@@ -178,12 +223,13 @@ export class SyncEngine {
 
   // Finding out what is new in Drive
 
-  /** Returns null when only a full comparison will do. */
-  async #changesSince(state: DriveState): Promise<{ relevant: boolean; nextToken: string } | null> {
+  /** Returns null when there is no position in the change log to read on from. */
+  async #readLog(
+    state: DriveState,
+  ): Promise<{ changes: RemoteChange[]; nextToken: string } | null> {
     if (!state.pageToken || !state.rootId) return null;
     try {
-      const { changes, nextToken } = await this.#drive.changesSince(state.pageToken);
-      return { relevant: this.#hasNews(changes), nextToken };
+      return await this.#drive.changesSince(state.pageToken);
     } catch (error) {
       // Drive forgets old tokens.
       if (error instanceof DriveError && !error.isRetryable) return null;
@@ -191,21 +237,32 @@ export class SyncEngine {
     }
   }
 
-  /** Our own uploads show up in the change log as well. Those are not news. */
-  #hasNews(changes: RemoteChange[]): boolean {
-    if (changes.length === 0) return false;
-    const versions = new Map<string, string>();
+  /**
+   * Leaves out what changes nothing here. The change log mentions our own uploads as well, and the
+   * new version that Drive gives to every new text a moment later.
+   */
+  #newsIn(changes: RemoteChange[]): RemoteChange[] {
+    if (changes.length === 0) return [];
+    const notes = new Map<string, SyncedNote>();
     for (const { synced } of this.#library.notes.values()) {
-      if (synced) versions.set(synced.fileId, synced.version);
+      if (synced) notes.set(synced.fileId, synced);
     }
+    const folders = new Map<string, SyncedFolder>();
     for (const { synced } of this.#library.folders.values()) {
-      if (synced) versions.set(synced.fileId, synced.version);
+      if (synced) folders.set(synced.fileId, synced);
     }
-    return changes.some(({ fileId, file }) => {
-      if (fileId === this.#rootId) return file === null || file.trashed;
-      const known = versions.get(fileId);
-      if (known === undefined) return file !== null && !file.trashed;
-      return file === null || isOlder(known, file.version);
+    return changes.filter(({ fileId, file }) => {
+      if (fileId === this.#rootId) return !file || file.trashed;
+      const note = notes.get(fileId);
+      const folder = folders.get(fileId);
+      if (!note && !folder) {
+        // Something new, if it is in here. A new folder gets a mention of its own.
+        const isInside = file?.parentId === this.#rootId || folders.has(file?.parentId ?? '');
+        return file !== null && !file.trashed && (isInside || file.isRoot);
+      }
+      if (!file) return true;
+      if (note) return !isOlder(file.version, note.version) && !isSameState(note, file);
+      return folder && !isOlder(file.version, folder.version) && !isSameFolder(folder, file);
     });
   }
 
@@ -232,7 +289,7 @@ export class SyncEngine {
 
   async #createRoot(): Promise<string> {
     const [id = ''] = await this.#drive.generateIds(1);
-    const created = await this.#createFolder({ id, name: ROOT_NAME, isRoot: true });
+    const created = await this.#createFolder({ id, ...this.#drive.root });
     const others = (await this.#drive.findRoots()).filter((root) => root.id !== created.id);
     return this.#mergeRoots([created, ...others]);
   }
@@ -270,9 +327,10 @@ export class SyncEngine {
 
   // Drive → this device
 
-  async #pull(): Promise<void> {
+  async #pull(news: readonly RemoteChange[]): Promise<void> {
     const tree = await this.#readTree();
     await this.#verifyMissing(tree);
+    if (tree.isBehind(news)) this.#incomplete = true;
     const folderIds = this.#library.transact(() => this.#pullFolders(tree));
     await this.#pullNotes(tree, folderIds);
   }
@@ -281,7 +339,7 @@ export class SyncEngine {
     const known = new Set<string>();
     for (const { synced } of this.#library.folders.values()) if (synced) known.add(synced.fileId);
 
-    const tree: RemoteTree = { folders: [], files: [], gone: new Set() };
+    const tree = new RemoteTree(this.#rootId);
     const visited = new Set([this.#rootId]);
     let level = [this.#rootId];
     while (level.length > 0) {
@@ -289,11 +347,9 @@ export class SyncEngine {
       for (const child of await this.#drive.listChildren(level)) {
         if (visited.has(child.id)) continue;
         visited.add(child.id);
-        if (child.isMarkdown) tree.files.push(child);
-        if (!child.isFolder) continue;
-        tree.folders.push(child);
+        const isTrashed = tree.add(child)?.trashed;
         // Trashed folders matter once, to learn which of our notes went with them.
-        if (!child.trashed || known.has(child.id)) next.push(child.id);
+        if (child.isFolder && (!isTrashed || known.has(child.id))) next.push(child.id);
       }
       level = next;
     }
@@ -301,8 +357,8 @@ export class SyncEngine {
   }
 
   /**
-   * Listings can lag behind, so a file that is absent from one is not necessarily gone. Ask for
-   * each of them by ID before drawing conclusions.
+   * A file that is absent from the listings is not necessarily gone. Asks for each of them by ID
+   * before drawing conclusions.
    */
   async #verifyMissing(tree: RemoteTree): Promise<void> {
     const listed = new Set([...tree.folders, ...tree.files].map((file) => file.id));
@@ -316,28 +372,15 @@ export class SyncEngine {
       if (synced && !listed.has(synced.fileId)) missing.push(synced.fileId);
     }
 
-    const found: RemoteFile[] = [];
+    let pending: RemoteFile[] = [];
     await pool(missing, DOWNLOADS_AT_ONCE, async (fileId) => {
       const file = await this.#drive.get(fileId);
-      if (file) found.push(file);
+      if (file) pending.push(file);
       else tree.gone.add(fileId);
     });
-
-    const inside = new Set([this.#rootId, ...tree.folders.map((folder) => folder.id)]);
-    let pending = found;
-    // A lagging listing can miss a folder and its contents, so keep going while folders turn up.
+    // A folder can be missing together with its contents, so keep going while folders turn up.
     for (let progress = true; progress; ) {
-      const outside: RemoteFile[] = [];
-      for (const file of pending) {
-        if (!file.parentId || !inside.has(file.parentId)) {
-          outside.push(file);
-        } else if (file.isFolder) {
-          tree.folders.push(file);
-          inside.add(file.id);
-        } else {
-          tree.files.push(file);
-        }
-      }
+      const outside = pending.filter((file) => !tree.add(file));
       progress = outside.length < pending.length;
       pending = outside;
     }
@@ -514,14 +557,22 @@ export class SyncEngine {
   }
 
   /**
+   * Same as pullNote, for what Drive answers while we upload. Files hear late that their folder
+   * went to the trash or came back, and only a full comparison can tell which of it is true.
+   */
+  async #catchUp(id: Id, remote: RemoteFile): Promise<boolean> {
+    if (!remote.trashed || remote.explicitlyTrashed) {
+      return this.#pullNote(id, remote, this.#knownFolders());
+    }
+    this.#incomplete = true;
+    return false;
+  }
+
+  /**
    * Brings the state of a Drive file into the note that belongs to it. Returns false when that has
    * to wait for a full comparison, in which case the file must not be overwritten either.
    */
-  async #pullNote(
-    id: Id,
-    remote: RemoteFile,
-    folderIds: Map<string, Id | null> = this.#knownFolders(),
-  ): Promise<boolean> {
+  async #pullNote(id: Id, remote: RemoteFile, folderIds: Map<string, Id | null>): Promise<boolean> {
     const library = this.#library;
     const before = library.notes.get(id)?.synced ?? null;
     if (before && isOlder(remote.version, before.version)) return true;
@@ -616,14 +667,18 @@ export class SyncEngine {
     });
   }
 
-  /** The Drive file is gone. Unsaved edits get a new file, everything else goes to the trash. */
+  /**
+   * The Drive file is gone. What was edited or restored since then gets a new file, everything
+   * else goes to the trash.
+   */
   #detach(note: Note): void {
     const library = this.#library;
     if (note.purged) {
       library.removeNote(note.id);
       return;
     }
-    const isWorthKeeping = note.trashedAt === null && hasUnsyncedText(note);
+    const isRestored = note.trashedAt === null && note.synced?.trashed;
+    const isWorthKeeping = isRestored || (note.trashedAt === null && hasUnsyncedText(note));
     library.putNote({
       ...note,
       synced: null,
@@ -763,6 +818,8 @@ export class SyncEngine {
         if (folder.name !== synced.name) patch.name = folder.name;
         if (parentFileId !== synced.parentFileId) {
           patch.move = { from: synced.parentFileId, to: parentFileId };
+          // Out of a trashed folder, it would stay in the trash otherwise.
+          patch.trashed = false;
         }
         remote = await this.#drive.update(synced.fileId, patch);
       } else {
@@ -863,7 +920,8 @@ export class SyncEngine {
     if (!note) return;
     if (!note.synced) return this.#pushNewNote(note);
 
-    if (hasUnsyncedText(note)) {
+    const isRestored = note.synced.trashed && note.trashedAt === null;
+    if (hasUnsyncedText(note) || isRestored) {
       // Drive has no conditional update. Looking right before writing keeps the window in which
       // another device's edit could be overwritten down to a fraction of a second.
       const remote = await this.#drive.get(note.synced.fileId);
@@ -872,7 +930,7 @@ export class SyncEngine {
         return;
       }
       if (!isSameState(note.synced, remote)) {
-        if (!(await this.#pullNote(id, remote))) return;
+        if (!(await this.#catchUp(id, remote))) return;
         await library.flush();
         note = library.notes.get(id);
         if (!note) return;
@@ -888,7 +946,11 @@ export class SyncEngine {
     if ((note.trashedAt !== null) !== synced.trashed) patch.trashed = note.trashedAt !== null;
     if (note.folderId !== synced.folderId) {
       const to = this.#parentFileId(note.folderId);
-      if (to && to !== synced.parentFileId) patch.move = { from: synced.parentFileId, to };
+      if (to && to !== synced.parentFileId) {
+        patch.move = { from: synced.parentFileId, to };
+        // Out of a trashed folder, it would stay in the trash otherwise.
+        if (note.trashedAt === null) patch.trashed = false;
+      }
       if (!to && note.trashedAt === null) {
         // The folder has not made it to Drive yet.
         this.#incomplete = true;
@@ -943,7 +1005,7 @@ export class SyncEngine {
           : null;
       if (!existing) throw error;
       // An earlier attempt did go through. Catch up with it, then send what changed since.
-      if (!(await this.#pullNote(id, existing))) return;
+      if (!(await this.#catchUp(id, existing))) return;
       await library.flush();
       return this.#pushNote(id);
     }
@@ -973,12 +1035,19 @@ export class SyncEngine {
     }
     const isChangedElsewhere = !isSameState(agreed, remote);
     if (!isChangedElsewhere) agreed.version = remote.version;
+    // Drive does not restore a file into a trashed folder but takes it to the top. That happens
+    // when the folder was trashed just now. The next comparison finds a new place for the note.
+    const isAstray =
+      patch?.trashed === false && !patch.move && remote.parentId !== before?.parentFileId;
+    if (isAstray) {
+      this.#incomplete = true;
+      await this.#drive.update(remote.id, { trashed: true });
+    }
 
     library.transact(() => {
       const current = library.notes.get(sent.id);
       if (!current) return;
-      if (patch?.trashed === false && remote.trashed) {
-        // Still in the trash because its folder is. Give the note a file of its own instead.
+      if (isAstray) {
         library.putNote({ ...current, synced: null, draftFileId: null });
         return;
       }
@@ -991,7 +1060,7 @@ export class SyncEngine {
     });
     // The answer describes the whole file, so it also reveals what another device did to it.
     if (isChangedElsewhere && library.notes.get(sent.id)?.synced) {
-      await this.#pullNote(sent.id, remote);
+      await this.#catchUp(sent.id, remote);
     }
   }
 
@@ -1007,7 +1076,7 @@ export class SyncEngine {
   }
 }
 
-function syncedFolder(remote: RemoteFile, parentId: Id | null) {
+function syncedFolder(remote: RemoteFile, parentId: Id | null): SyncedFolder {
   return {
     fileId: remote.id,
     version: remote.version,
@@ -1035,8 +1104,11 @@ function syncedNote(
   };
 }
 
-/** True when the Drive file still is as we last saw it. The version alone does not tell: trashing
- * a folder also trashes the files inside, without necessarily counting as a change to them. */
+function isSameFolder(synced: SyncedFolder, remote: RemoteFile): boolean {
+  return synced.name === remote.name && synced.parentFileId === remote.parentId && !remote.trashed;
+}
+
+/** True when the Drive file still is as we last saw it. The version alone does not tell. */
 function isSameState(synced: SyncedNote, remote: RemoteFile): boolean {
   return (
     synced.md5 === remote.md5 &&

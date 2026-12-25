@@ -92,9 +92,9 @@ export class Device {
   readonly page: Page;
   readonly context: BrowserContext;
   readonly url: string;
-  readonly #google: FakeGoogle;
+  readonly #google: FakeGoogle | undefined;
 
-  constructor(page: Page, url: string, google: FakeGoogle) {
+  constructor(page: Page, url: string, google?: FakeGoogle) {
     this.page = page;
     this.context = page.context();
     this.url = url;
@@ -102,8 +102,8 @@ export class Device {
   }
 
   async setOffline(isOffline: boolean): Promise<void> {
-    if (isOffline) this.#google.offline.add(this.context);
-    else this.#google.offline.delete(this.context);
+    if (isOffline) this.#google?.offline.add(this.context);
+    else this.#google?.offline.delete(this.context);
     await this.context.setOffline(isOffline);
   }
 
@@ -214,6 +214,28 @@ export class Device {
   }
 }
 
+/** Serves the built app on a free port. */
+export async function startServer(
+  clientDir: string,
+  env: Parameters<typeof loadConfig>[0],
+  fetcher?: typeof fetch,
+): Promise<{ url: string; stop: () => void }> {
+  const app = createApp({
+    config: loadConfig(env),
+    clientDir: path.relative(process.cwd(), clientDir),
+    fetcher,
+  });
+  const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+  await new Promise((resolve) => server.once('listening', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
+    stop: () => {
+      server.close();
+      if ('closeAllConnections' in server) server.closeAllConnections();
+    },
+  };
+}
+
 interface Fixtures {
   google: FakeGoogle;
   /** The built app. */
@@ -232,19 +254,10 @@ export const test = base.extend<Fixtures>({
   clientDir: async ({}, use) => use(path.resolve(import.meta.dirname, '../../dist')),
 
   server: async ({ google, clientDir }, use) => {
-    const app = createApp({
-      config: loadConfig({ GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' }),
-      clientDir: path.relative(process.cwd(), clientDir),
-      fetcher: google.tokens as typeof fetch,
-    });
-    const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
-    await new Promise((resolve) => server.once('listening', resolve));
-    const stop = () => {
-      server.close();
-      if ('closeAllConnections' in server) server.closeAllConnections();
-    };
-    await use({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, stop });
-    stop();
+    const client = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' };
+    const server = await startServer(clientDir, client, google.tokens as typeof fetch);
+    await use(server);
+    server.stop();
   },
 
   newDevice: async ({ browser, google, server }, use) => {

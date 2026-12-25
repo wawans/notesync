@@ -3,6 +3,8 @@ import type { Id } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
 import { Device } from '../support/device.ts';
 import { FakeDrive, type Fault } from '../support/fake-drive.ts';
+import { RealDrive } from '../support/real-drive.ts';
+import { isReal } from '../support/sync-test.ts';
 
 /** Small seeded generator (mulberry32), so that a failing run can be repeated. */
 function randomizer(seed: number) {
@@ -87,39 +89,51 @@ function act(random: Random, { library }: Device, journal: Journal): void {
 }
 
 /** What a person might do in the Drive web interface in the meantime. */
-function meddle(random: Random, drive: FakeDrive, journal: Journal): void {
-  const own = [...drive.files.values()].filter((file) => drive.path(file).startsWith('NoteSync/'));
-  const file = random.pick(own.filter((each) => !drive.isTrashed(each)));
+async function meddle(random: Random, drive: FakeDrive | RealDrive, journal: Journal) {
+  const own = (await drive.entries()).filter((file) => file.path.startsWith('NoteSync/'));
+  const live = own.filter((each) => !each.isTrashed);
+  const file = random.pick(live);
   if (!file) return;
-  const isNote = file.content !== null;
-  switch (random.int(4)) {
+  const isNote = file.name.endsWith('.md');
+  switch (random.int(5)) {
     case 0:
-      drive.trash(file.id);
+      await drive.trash(file.id);
       return;
     case 1:
-      drive.rename(file.id, isNote ? `N${random.int(6)}.md` : `F${random.int(4)}`);
+      await drive.rename(file.id, isNote ? `N${random.int(6)}.md` : `F${random.int(4)}`);
       return;
     case 2: {
-      const trashed = random.pick(own.filter((each) => each.trashed));
-      if (trashed) drive.untrash(trashed.id);
+      const trashed = random.pick(own.filter((each) => each.explicitlyTrashed));
+      if (trashed) await drive.untrash(trashed.id);
+      return;
+    }
+    case 3: {
+      const folders = live.filter(
+        (each) => !each.name.endsWith('.md') && !`${each.path}/`.startsWith(`${file.path}/`),
+      );
+      const target = random.pick(folders);
+      if (target) await drive.move(file.id, target.id);
       return;
     }
     default:
-      if (isNote) drive.write(file.id, edit(random, file.content ?? '', journal.add()));
+      if (isNote)
+        await drive.write(file.id, edit(random, await drive.read(file.id), journal.add()));
   }
 }
 
 async function run(seed: number): Promise<void> {
   const random = randomizer(seed);
-  const drive = new FakeDrive();
+  const drive = isReal ? await RealDrive.open() : new FakeDrive();
   const devices = await Promise.all([1, 2, 3].map(() => Device.create(drive)));
   const journal = new Journal();
   const reliability = random.pick([1, 0.97, 0.9]) ?? 1;
   const faults: Fault[] = ['drop', 'lose', 429, 500];
+  const slowness = random.pick([1, 4, 20]) ?? 1;
+  if (drive instanceof FakeDrive) drive.lag = () => random.int(slowness);
 
   for (let step = 0; step < 60; step++) {
     const device = random.pick(devices) as Device;
-    if (random.chance(0.06)) meddle(random, drive, journal);
+    if (random.chance(0.06)) await meddle(random, drive, journal);
     if (random.chance(0.7)) {
       act(random, device, journal);
       continue;
@@ -130,14 +144,14 @@ async function run(seed: number): Promise<void> {
       if (random.chance(0.05)) act(random, device, journal);
     };
     try {
-      await device.sync({ full: random.chance(0.1) });
+      await device.engine.sync({ full: random.chance(0.1) });
     } catch (error) {
       if (!(error instanceof OfflineError) && !String(error).includes('500')) throw error;
     }
+    drive.fault = () => null;
+    drive.onRequest = () => {};
   }
 
-  drive.fault = () => null;
-  drive.onRequest = () => {};
   // Everyone needs a turn to publish, then another to hear about the rest.
   let rounds = 0;
   do {
@@ -153,12 +167,18 @@ async function run(seed: number): Promise<void> {
   for (const other of others) expect(other).toEqual(first);
 
   // Drive holds the same thing.
-  const inDrive = [...drive.files.values()]
-    .filter((file) => !drive.isTrashed(file) && file.name !== 'NoteSync')
-    .map((file) => {
-      const path = drive.path(file).replace('NoteSync/', '');
-      if (file.content === null) return `${path}/`;
-      return `${path.replace(/\.md$/, '')}${file.appProperties.pinned ? ' *' : ''} = ${file.content}`;
+  const files = await Promise.all(
+    (await drive.entries()).map(async (file) => ({
+      ...file,
+      text: file.name.endsWith('.md') ? await drive.read(file.id) : null,
+    })),
+  );
+  const inDrive = files
+    .filter((file) => !file.isTrashed && file.path.startsWith('NoteSync/'))
+    .map(({ path, text, appProperties }) => {
+      const inside = path.replace('NoteSync/', '');
+      if (text === null) return `${inside}/`;
+      return `${inside.replace(/\.md$/, '')}${appProperties?.pinned ? ' *' : ''} = ${text}`;
     });
   expect(inDrive.sort()).toEqual(first);
 
@@ -166,22 +186,29 @@ async function run(seed: number): Promise<void> {
   // deleted before their first upload only exist in the trash of the device they were written on.
   const written = new Set(
     [
-      ...[...drive.files.values()].map((file) => file.content ?? ''),
+      ...files.map((file) => file.text ?? ''),
       ...devices.flatMap((device) => device.trash().map((note) => note.content)),
     ].flatMap((content) => content.split(/\s+/)),
   );
   expect(journal.words.filter((word) => !written.has(word))).toEqual([]);
   for (const device of devices) device.library.close();
+  if (drive instanceof RealDrive) await drive.close();
 }
 
-const RUNS = Number(process.env.FUZZ_RUNS ?? 150);
+const RUNS = Number(process.env.FUZZ_RUNS ?? (isReal ? 6 : 150));
 const FIRST_SEED = Number(process.env.FUZZ_SEED ?? 1);
+const AT_ONCE = isReal ? 6 : 1;
 
 test(`three devices agree and lose nothing in ${RUNS} random histories`, async () => {
-  for (let seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed++) {
-    await run(seed).catch((error: Error) => {
-      error.message = `[seed ${seed}] ${error.message}`;
-      throw error;
-    });
-  }
-}, 120_000);
+  let next = FIRST_SEED;
+  const worker = async () => {
+    while (next < FIRST_SEED + RUNS) {
+      const seed = next++;
+      await run(seed).catch((error: Error) => {
+        error.message = `[seed ${seed}] ${error.message}`;
+        throw error;
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+}, 300_000);

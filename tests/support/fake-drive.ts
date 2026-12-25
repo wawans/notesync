@@ -7,8 +7,10 @@ interface StoredFile {
   name: string;
   mimeType: string;
   parent: string;
-  /** Trashed itself, as opposed to sitting in a trashed folder. */
+  /** What Drive says about the file. When a folder goes to the trash, the files inside follow later. */
   trashed: boolean;
+  /** Trashed itself, as opposed to sitting in a trashed folder. */
+  explicitlyTrashed: boolean;
   trashedTime: string | null;
   version: number;
   content: string | null;
@@ -25,7 +27,7 @@ interface StoredFile {
  */
 export type Fault = 'drop' | 'lose' | keyof typeof REFUSALS | null;
 
-const REFUSALS = {
+export const REFUSALS = {
   403: {
     reason: 'accessNotConfigured',
     message:
@@ -83,7 +85,15 @@ class HttpError extends Error {
   }
 }
 
-/** An in-memory Google Drive that speaks the subset of the v3 REST API NoteSync uses. */
+/** What Drive answers when it says no. */
+export function refusal(status: number, reason: string, message: string): Response {
+  return Response.json({ error: { code: status, message, errors: [{ reason }] } }, { status });
+}
+
+/**
+ * An in-memory Google Drive that speaks the subset of the v3 REST API NoteSync uses. How it behaves
+ * was measured with the real one. "npm run test:drive" runs the same tests there.
+ */
 export class FakeDrive {
   readonly files = new Map<string, StoredFile>();
   readonly rootId = 'my-drive';
@@ -93,17 +103,28 @@ export class FakeDrive {
   /** Decides per request what goes wrong. */
   fault: (request: { method: string; path: string }) => Fault = () => null;
   /** Runs when a request arrives, for changes that happen while a sync is under way. */
-  onRequest: (request: { method: string; path: string }) => void = () => {};
+  onRequest: (request: { method: string; path: string }) => void | Promise<void> = () => {};
   /** File IDs that listings do not know about yet. */
   readonly unlisted = new Set<string>();
   /** File IDs this app is not allowed to change. */
   readonly readOnly = new Set<string>();
+  /** How many requests later something shows up that Drive does not do at once. */
+  lag: () => number = () => 0;
 
   #changes: string[] = [];
+  /** How far the change log can be read already. In the real Drive it is some seconds behind. */
+  #readable = 0;
   #version = 1;
   #clock = Date.parse('2026-01-01T00:00:00Z');
+  #tick = 0;
+  #pending: { due: number; work: () => void }[] = [];
 
-  // What a person can do in the Drive web interface
+  /** Lets everything that is still under way arrive. */
+  settled(): void {
+    while (this.#pending.length > 0) for (const { work } of this.#pending.splice(0)) work();
+  }
+
+  // What a person can do in the Drive web interface. Files go by their ID or by their name.
 
   find(name: string): StoredFile {
     const matches = [...this.files.values()].filter((file) => file.name === name);
@@ -113,48 +134,66 @@ export class FakeDrive {
 
   /** Paths of everything outside the trash, folders with a trailing slash. */
   paths(): string[] {
-    return [...this.files.values()]
-      .filter((file) => !this.isTrashed(file))
-      .map((file) => this.path(file) + (file.mimeType === FOLDER ? '/' : ''))
+    return this.entries()
+      .filter((file) => !file.isTrashed)
+      .map((file) => file.path + (file.mimeType === FOLDER ? '/' : ''))
       .sort();
   }
 
-  path(file: StoredFile): string {
+  /** Everything there is, with what is in the trash. */
+  entries() {
+    return [...this.files.values()].map((file) => ({
+      ...file,
+      path: this.#path(file),
+      isTrashed: this.#isInTrash(file),
+    }));
+  }
+
+  read(id: string): string {
+    return this.#file(id).content ?? '';
+  }
+
+  #path(file: StoredFile): string {
     const parent = this.files.get(file.parent);
-    return parent ? `${this.path(parent)}/${file.name}` : file.name;
+    return parent ? `${this.#path(parent)}/${file.name}` : file.name;
   }
 
-  isTrashed(file: StoredFile): boolean {
-    if (file.trashed) return true;
+  /** True for everything in a trashed folder as well, whether Drive says so already or not. */
+  #isInTrash(file: StoredFile): boolean {
     const parent = this.files.get(file.parent);
-    return parent ? this.isTrashed(parent) : false;
+    return file.explicitlyTrashed || (parent ? this.#isInTrash(parent) : false);
   }
 
-  write(id: string, content: string): void {
-    this.#touch(this.#file(id), { content, modifiedTime: this.#now() });
+  write(file: string, content: string): void {
+    this.#write(this.#pick(file), { content, modifiedTime: this.#now() });
   }
 
-  rename(id: string, name: string): void {
-    this.#touch(this.#file(id), { name });
+  rename(file: string, name: string): void {
+    this.#touch(this.#pick(file), { name });
   }
 
-  move(id: string, parent: string): void {
-    this.#touch(this.#file(id), { parent });
+  move(file: string, folder: string): void {
+    this.#move(this.#pick(file), folder === this.rootId ? folder : this.#pick(folder).id);
   }
 
-  trash(id: string): void {
-    this.#touch(this.#file(id), { trashed: true, trashedTime: this.#now() });
+  trash(file: string): void {
+    this.#trash(this.#pick(file));
   }
 
-  untrash(id: string): void {
-    this.#touch(this.#file(id), { trashed: false, trashedTime: null });
+  untrash(file: string): void {
+    this.#restore(this.#pick(file));
   }
 
   /** Deletes for good, together with everything inside. */
-  remove(id: string): void {
-    for (const file of [...this.files.values()]) if (file.parent === id) this.remove(file.id);
+  remove(file: string): void {
+    const { id } = this.#pick(file);
+    for (const child of [...this.files.values()]) if (child.parent === id) this.remove(child.id);
     this.files.delete(id);
-    this.#changes.push(id);
+    this.#log(id);
+  }
+
+  #pick(file: string): StoredFile {
+    return this.files.get(file) ?? this.find(file);
   }
 
   add(file: Partial<StoredFile> & { name: string }): StoredFile {
@@ -164,6 +203,7 @@ export class FakeDrive {
       mimeType: 'text/markdown',
       parent: this.rootId,
       trashed: false,
+      explicitlyTrashed: false,
       trashedTime: null,
       version: 0,
       content: file.mimeType === FOLDER ? null : '',
@@ -173,7 +213,7 @@ export class FakeDrive {
       ...file,
     };
     this.files.set(created.id, created);
-    this.#touch(created, {});
+    this.#write(created, {});
     return created;
   }
 
@@ -189,7 +229,11 @@ export class FakeDrive {
     // Real requests take a while. Yielding lets other work interleave as it would in a browser.
     await new Promise((resolve) => setImmediate(resolve));
     this.requests.push(request);
-    this.onRequest(request);
+    this.#tick++;
+    const arrived = this.#pending.filter(({ due }) => due <= this.#tick);
+    this.#pending = this.#pending.filter(({ due }) => due > this.#tick);
+    for (const { work } of arrived) work();
+    await this.onRequest(request);
 
     const fault = this.fault(request);
     if (fault === 'drop') throw new TypeError('Failed to fetch');
@@ -211,12 +255,7 @@ export class FakeDrive {
       return Response.json(mask ? pick(result, parseFields(mask)) : result);
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
-      return Response.json(
-        {
-          error: { code: error.status, message: error.message, errors: [{ reason: error.reason }] },
-        },
-        { status: error.status },
-      );
+      return refusal(error.status, error.reason, error.message);
     }
   }
 
@@ -226,7 +265,7 @@ export class FakeDrive {
     const isUpload = url.pathname.startsWith('/upload/');
 
     if (path === '/about') return { user: this.account };
-    if (path === '/changes/startPageToken') return { startPageToken: String(this.#changes.length) };
+    if (path === '/changes/startPageToken') return { startPageToken: String(this.#readable) };
     if (path === '/changes') return this.#listChanges(query.get('pageToken') ?? '');
     if (path === '/files/generateIds') {
       const ids = Array.from({ length: Number(query.get('count')) }, () =>
@@ -285,13 +324,18 @@ export class FakeDrive {
     content: string | null,
   ): unknown {
     if (this.readOnly.has(file.id)) throw new HttpError(403, 'insufficientFilePermissions');
+    const target = query.get('addParents');
+    for (let id = target ?? this.rootId; id !== this.rootId; id = this.#file(id).parent) {
+      if (id === file.id) throw new HttpError(400, 'badRequest', 'Bad Request');
+    }
+    // Restoring comes first: what is moved out of a trashed folder without it stays in the trash.
+    if (metadata.trashed === false) this.#restore(file, target);
+    else if (target) this.#move(file, target);
+    if (metadata.trashed === true) this.#trash(file);
+
     const patch: Partial<StoredFile> = {};
     if (metadata.name !== undefined) patch.name = String(metadata.name);
     if (metadata.modifiedTime !== undefined) patch.modifiedTime = String(metadata.modifiedTime);
-    if (metadata.trashed !== undefined) {
-      patch.trashed = metadata.trashed === true;
-      patch.trashedTime = patch.trashed ? this.#now() : null;
-    }
     if (content !== null) patch.content = content;
     if (metadata.appProperties) {
       const properties = { ...file.appProperties };
@@ -301,25 +345,19 @@ export class FakeDrive {
       }
       patch.appProperties = properties;
     }
-    const addParents = query.get('addParents');
-    if (addParents) {
-      if (query.get('removeParents') !== file.parent) throw new HttpError(400, 'invalid');
-      for (let id = addParents; id !== this.rootId; id = this.#file(id).parent) {
-        if (id === file.id) throw new HttpError(403, 'cannotAddParent');
-      }
-      patch.parent = addParents;
-    }
-    this.#touch(file, patch);
+    if (content === null) this.#touch(file, patch);
+    else this.#write(file, patch);
     return this.#resource(file);
   }
 
   #listFiles(query: URLSearchParams): unknown {
     const q = query.get('q') ?? '';
     const property = /appProperties has { key='(\w+)' and value='(\w+)' }/.exec(q);
-    const parents = [...q.matchAll(/'([\w-]+)' in parents/g)].map((match) => match[1]);
+    const parents = [...q.matchAll(/'([\w-]+)' in parents/g)].map((match) => match[1] ?? '');
+    for (const id of parents) if (id !== this.rootId) this.#file(id);
     const matches = [...this.files.values()].filter((file) => {
       if (this.unlisted.has(file.id)) return false;
-      if (q.includes('trashed = false') && this.isTrashed(file)) return false;
+      if (q.includes('trashed = false') && file.trashed) return false;
       if (q.includes(`mimeType = '${FOLDER}'`) && file.mimeType !== FOLDER) return false;
       if (property && file.appProperties[property[1] as string] !== property[2]) return false;
       return parents.length === 0 || parents.includes(file.parent);
@@ -334,14 +372,15 @@ export class FakeDrive {
   }
 
   #listChanges(token: string): unknown {
-    const start = Number(token);
-    if (!/^\d+$/.test(token) || start > this.#changes.length) throw new HttpError(400, 'invalid');
-    const end = Math.min(start + 7, this.#changes.length);
+    if (!/^\d+$/.test(token)) throw new HttpError(400, 'invalid', 'Invalid Value');
+    // A token from the future is as good as the latest one.
+    const start = Math.min(Number(token), this.#readable);
+    const end = Math.min(start + 7, this.#readable);
     const changes = [...new Set(this.#changes.slice(start, end))].map((fileId) => {
       const file = this.files.get(fileId);
       return { fileId, removed: !file, file: file && this.#resource(file) };
     });
-    return end < this.#changes.length
+    return end < this.#readable
       ? { changes, nextPageToken: String(end) }
       : { changes, newStartPageToken: String(end) };
   }
@@ -353,8 +392,8 @@ export class FakeDrive {
       name: file.name,
       mimeType: file.mimeType,
       parents: [file.parent],
-      trashed: this.isTrashed(file),
-      explicitlyTrashed: file.trashed,
+      trashed: file.trashed,
+      explicitlyTrashed: file.explicitlyTrashed,
       trashedTime: file.trashedTime ?? undefined,
       version: String(file.version),
       md5Checksum:
@@ -371,9 +410,60 @@ export class FakeDrive {
     return file;
   }
 
+  /** Without the folder it was in, a file ends up at the top of the Drive. */
+  #restore(file: StoredFile, target?: string | null): void {
+    const isFolderGone = file.trashed && this.files.get(file.parent)?.trashed;
+    const parent = target ?? (isFolderGone ? this.rootId : file.parent);
+    const wasTrashed = file.trashed;
+    this.#touch(file, { parent, trashed: false, explicitlyTrashed: false, trashedTime: null });
+    if (wasTrashed) this.#spread(file);
+  }
+
+  #trash(file: StoredFile): void {
+    this.#touch(file, { trashed: true, explicitlyTrashed: true, trashedTime: this.#now() });
+    this.#spread(file);
+  }
+
+  #move(file: StoredFile, parent: string): void {
+    this.#touch(file, { parent, explicitlyTrashed: file.trashed });
+  }
+
+  /** Files follow their folder into the trash and back out, one level after the other. */
+  #spread(folder: StoredFile): void {
+    if (folder.mimeType !== FOLDER) return;
+    this.#later(() => {
+      const { trashed } = folder;
+      for (const child of [...this.files.values()]) {
+        if (child.parent !== folder.id || child.trashed === trashed) continue;
+        // Those that were trashed one by one before come back as well.
+        this.#touch(child, trashed ? { trashed } : { trashed, explicitlyTrashed: false });
+        this.#spread(child);
+      }
+    });
+  }
+
+  /** New text gets a second version a moment later, without anyone doing anything. */
+  #write(file: StoredFile, patch: Partial<StoredFile>): void {
+    this.#touch(file, patch);
+    if (file.content !== null) this.#later(() => this.files.has(file.id) && this.#touch(file, {}));
+  }
+
   #touch(file: StoredFile, patch: Partial<StoredFile>): void {
     Object.assign(file, patch, { version: this.#version++ });
-    this.#changes.push(file.id);
+    this.#log(file.id);
+  }
+
+  #log(id: string): void {
+    const position = this.#changes.push(id);
+    this.#later(() => {
+      this.#readable = Math.max(this.#readable, position);
+    });
+  }
+
+  #later(work: () => void): void {
+    const lag = this.lag();
+    if (lag > 0) this.#pending.push({ due: this.#tick + lag, work });
+    else work();
   }
 
   #now(): string {

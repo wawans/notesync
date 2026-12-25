@@ -4,23 +4,28 @@ import type { Note } from '../../src/library/types.ts';
 import { DriveClient } from '../../src/sync/drive.ts';
 import { SyncEngine, type SyncReport } from '../../src/sync/engine.ts';
 import type { FakeDrive } from './fake-drive.ts';
+import { RealDrive } from './real-drive.ts';
 
-/** One browser with its own library, linked to a shared fake Drive. */
+/** One browser with its own library, linked to a shared Drive. */
 export class Device {
   readonly library: Library;
   readonly engine: SyncEngine;
+  readonly #client: DriveClient;
+  readonly #drive: FakeDrive | RealDrive;
 
-  private constructor(library: Library, drive: FakeDrive) {
+  private constructor(library: Library, drive: FakeDrive | RealDrive) {
     this.library = library;
-    const client = new DriveClient({
+    this.#drive = drive;
+    this.#client = new DriveClient({
       tokens: { get: async () => 'token', invalidate: () => {} },
       fetcher: drive.fetch as typeof fetch,
-      sleep: async () => {},
+      // There is no point in waiting for the simulated one.
+      ...(drive instanceof RealDrive ? { root: drive.root } : { sleep: async () => {} }),
     });
-    this.engine = new SyncEngine(library, client);
+    this.engine = new SyncEngine(library, this.#client);
   }
 
-  static async create(drive: FakeDrive): Promise<Device> {
+  static async create(drive: FakeDrive | RealDrive): Promise<Device> {
     const device = new Device(await Library.open(`test-${newId()}`), drive);
     await device.link();
     return device;
@@ -37,7 +42,14 @@ export class Device {
     });
   }
 
-  sync(options?: { full?: boolean }): Promise<SyncReport> {
+  /** The current end of Drive's change log. */
+  latestToken(): Promise<string> {
+    return this.#client.startPageToken();
+  }
+
+  /** Syncs after everything that was done so far has got around in Drive. */
+  async sync(options?: { full?: boolean }): Promise<SyncReport> {
+    await this.#drive.settled();
     return this.engine.sync(options);
   }
 

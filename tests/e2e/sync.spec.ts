@@ -168,7 +168,7 @@ test('asks before mixing the notes of two Google accounts', async ({ app, google
   await app.write('From Ada', 'text');
   await app.connect();
   google.drive.account = { permissionId: 'account-2', emailAddress: 'grace@example.com' };
-  for (const file of [...google.drive.files.values()]) google.drive.remove(file.id);
+  google.drive.remove('NoteSync');
   await app.open();
 
   const question = app.page.getByRole('alertdialog', { name: 'Different Google account' });

@@ -15,7 +15,8 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
-    "test:e2e": "vite build && playwright test"
+    "test:e2e": "vite build && playwright test --project chromium",
+    "test:drive": "vite build && node tests/drive.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",
