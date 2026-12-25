@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises';
 import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from './fixtures.ts';
@@ -80,7 +81,12 @@ test('describes itself so that browsers can install it', async ({ app }) => {
   }
 });
 
-test('works on an address without https', async ({ newDevice, server }) => {
+test('works on an address without https', async ({ newDevice, server, browserName }) => {
+  const isKnown = await lookup('notes.test').then(
+    ({ address }) => address === '127.0.0.1',
+    () => false,
+  );
+  test.skip(browserName === 'webkit' && !isKnown, 'WebKit takes "notes.test" from /etc/hosts');
   const device = await newDevice();
   const errors: string[] = [];
   device.page.on('pageerror', (error) => errors.push(error.message));

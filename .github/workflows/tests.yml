@@ -1,0 +1,118 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+# A new push makes the tests of the one before pointless, except on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  code:
+    name: Unit tests, types, style (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest one that package.json allows, and the one in the container.
+        node: ["22.18", "26"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  browsers:
+    name: Browser tests (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run build
+      # The other browsers know this address from playwright.config.ts.
+      - run: echo '127.0.0.1 notes.test' | sudo tee -a /etc/hosts
+      - run: npx playwright test --project=${{ matrix.browser }} --output=test-results
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: recordings-${{ matrix.browser }}
+          path: test-results
+
+  container:
+    name: Container (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: amd64, runner: ubuntu-latest }
+          - { platform: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose build notesync
+      - run: docker compose up --detach --no-build --wait --wait-timeout 60 notesync
+      - name: Ask it for the app and for the state of the sign-in
+        run: |
+          curl --fail --silent http://localhost:8080/ | grep '<title>NoteSync</title>'
+          curl --fail --silent http://localhost:8080/api/auth/session | grep '"configured":false'
+      - if: failure()
+        run: docker compose logs notesync
+
+  publish:
+    name: Publish the container image
+    needs: [code, browsers, container]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v6
+        id: about
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # "latest" is always the newest state of main. Tags such as v1.2.3 stay as they are.
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.about.outputs.tags }}
+          labels: ${{ steps.about.outputs.labels }}
