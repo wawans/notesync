@@ -1,0 +1,292 @@
+import { IDBFactory } from 'fake-indexeddb';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  buildFolderTree,
+  countTags,
+  findByPath,
+  folderPath,
+  formatDate,
+  listNotes,
+  markHits,
+  parseQuery,
+  snippetOf,
+  titleFromContent,
+} from '@/app/notes.ts';
+import { readPreferences } from '@/app/preferences.ts';
+import { hrefOf, parseRoute, type Route } from '@/app/route.ts';
+import { buildArchive, importNotes, readFiles } from '@/app/transfer.ts';
+import { Library } from '@/library/library.ts';
+
+let library: Library;
+
+beforeEach(async () => {
+  globalThis.indexedDB = new IDBFactory();
+  library = await Library.open();
+});
+
+const add = (title: string, content = '', rest: Parameters<Library['createNote']>[0] = {}) =>
+  library.createNote({ title, content, ...rest });
+const titles = (view: Parameters<typeof listNotes>[1], query = '') =>
+  listNotes(library.getSnapshot().notes, view, 'title', parseQuery(query)).map(
+    (note) => note.title,
+  );
+
+describe('routes', () => {
+  it.each<Route>([
+    { view: { type: 'all' }, noteId: null },
+    { view: { type: 'all' }, noteId: 'n1' },
+    { view: { type: 'pinned' }, noteId: 'n1' },
+    { view: { type: 'trash' }, noteId: null },
+    { view: { type: 'folder', id: 'f1' }, noteId: 'n1' },
+    { view: { type: 'tag', tag: 'work/größe' }, noteId: 'n1' },
+    { view: { type: 'tag', tag: 'note' }, noteId: null },
+    { view: { type: 'tag', tag: 'note' }, noteId: 'note' },
+  ])('survive the address bar: %j', (route) => {
+    expect(parseRoute(hrefOf(route))).toEqual(route);
+  });
+
+  it('fall back to all notes', () => {
+    for (const hash of ['', '#', '#/', '#/nonsense', '#/folder', '#/tag/%E0%A4%A']) {
+      expect(parseRoute(hash).noteId).toBeNull();
+    }
+    expect(parseRoute('#/nonsense').view).toEqual({ type: 'all' });
+  });
+});
+
+describe('preferences', () => {
+  it('ignore what they do not know', () => {
+    const defaults = readPreferences(null);
+    expect(
+      readPreferences('{"mode":"split","theme":"pink","sort":3,"closedFolders":["a",1]}'),
+    ).toEqual({
+      ...defaults,
+      mode: 'split',
+      closedFolders: ['a'],
+    });
+    expect(readPreferences('broken')).toEqual(defaults);
+    expect(readPreferences('null')).toEqual(defaults);
+  });
+});
+
+describe('lists', () => {
+  it('show what belongs to a view, pinned notes first', () => {
+    const folder = library.createFolder('Work');
+    add('b', '#idea');
+    add('c', '#idea/new', { folderId: folder.id, pinned: true });
+    add('a', '#ideas');
+    library.trashNote(add('gone', '#idea').id);
+    expect(titles({ type: 'all' })).toEqual(['c', 'a', 'b']);
+    expect(titles({ type: 'pinned' })).toEqual(['c']);
+    expect(titles({ type: 'folder', id: folder.id })).toEqual(['c']);
+    expect(titles({ type: 'tag', tag: 'Idea' })).toEqual(['c', 'b']);
+    expect(titles({ type: 'trash' })).toEqual(['gone']);
+  });
+
+  it('build a tree of folders that nobody can get lost in', () => {
+    const work = library.createFolder('Work');
+    const clients = library.createFolder('Clients', work.id);
+    library.createFolder('Lost', 'missing parent');
+    add('n', '', { folderId: clients.id });
+    const tree = buildFolderTree(library.getSnapshot().folders, library.getSnapshot().notes);
+    expect(tree.map((node) => node.folder.name)).toEqual(['Lost', 'Work']);
+    expect(tree[1]?.children[0]?.count).toBe(1);
+    expect(folderPath(library.folders, clients.id)).toEqual(['Work', 'Clients']);
+  });
+
+  it('count tags once per note, whatever their spelling', () => {
+    add('a', '#One #two');
+    add('b', '#one #one');
+    expect(countTags(library.getSnapshot().notes)).toEqual([
+      { tag: 'One', count: 2 },
+      { tag: 'two', count: 1 },
+    ]);
+  });
+});
+
+describe('search', () => {
+  it('needs every word, in any order, and puts titles first', () => {
+    add('Groceries', 'milk and bread');
+    add('Bread recipe', 'flour, milk');
+    add('Taxes', 'bread');
+    expect(titles({ type: 'all' }, 'milk bread')).toEqual(['Bread recipe', 'Groceries']);
+    expect(titles({ type: 'all' }, 'BREAD')).toEqual(['Bread recipe', 'Groceries', 'Taxes']);
+    expect(titles({ type: 'all' }, 'nothing')).toEqual([]);
+  });
+
+  it('is not picky about accents and treats special characters literally', () => {
+    add('Café', 'C++ (draft) a.b');
+    for (const query of ['cafe', 'CAFÉ', 'c++', '(draft)', 'a.b']) {
+      expect(titles({ type: 'all' }, query), query).toEqual(['Café']);
+    }
+    expect(titles({ type: 'all' }, 'axb')).toEqual([]);
+  });
+
+  it('takes every sign on the keyboard as it is', () => {
+    for (const sign of '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~') {
+      const title = `x${sign}y`;
+      add(title);
+      expect(titles({ type: 'all' }, title), title).toEqual([title]);
+    }
+  });
+
+  it('knows that an accent can be a character of its own', () => {
+    add('Re\u0301sume\u0301');
+    add('İstanbul');
+    for (const query of ['resume', 'résumé', 'RÉSUMÉ', 're\u0301sume\u0301']) {
+      expect(titles({ type: 'all' }, query), query).toEqual(['Re\u0301sume\u0301']);
+    }
+    expect(titles({ type: 'all' }, 'istanbul')).toEqual(['İstanbul']);
+    expect(titles({ type: 'all' }, 'İSTANBUL')).toEqual(['İstanbul']);
+  });
+
+  it('marks what it found', () => {
+    expect(markHits('Milk and milkshake', parseQuery('milk shake'))).toEqual([
+      { text: 'Milk', isHit: true },
+      { text: ' and ', isHit: false },
+      { text: 'milk', isHit: true },
+      { text: 'shake', isHit: true },
+    ]);
+  });
+
+  it('shows the place it found', () => {
+    const note = add('Long', `${'filler words '.repeat(50)}the **needle** is here`);
+    const snippet = snippetOf(note, parseQuery('needle'));
+    expect(snippet).toMatch(/^….*needle is here$/);
+    expect(snippetOf(note, null)).toMatch(/^filler/);
+  });
+});
+
+describe('titles and dates', () => {
+  it('come from the first line with text', () => {
+    expect(titleFromContent('\n\n# Hello *you*\nmore')).toBe('Hello you');
+    expect(titleFromContent('---\na: b\n---\n- [ ] Call mom')).toBe('Call mom');
+    expect(titleFromContent('word '.repeat(40)).length).toBeLessThanOrEqual(81);
+    expect(titleFromContent('\n \n')).toBe('');
+  });
+
+  it('get less precise with age', () => {
+    const now = new Date(2026, 5, 15, 12, 0).getTime();
+    expect(formatDate(now - 5_000, now)).toBe('Just now');
+    expect(formatDate(now - 5 * 60_000, now)).toBe('5 min ago');
+    expect(formatDate(new Date(2026, 5, 14, 23, 0).getTime(), now)).toBe('Yesterday');
+    expect(formatDate(new Date(2025, 0, 2).getTime(), now)).toContain('2025');
+  });
+});
+
+describe('import and export', () => {
+  const file = (path: string, content: string | Uint8Array<ArrayBuffer>, type = '') => {
+    const result = new File([content], path.split('/').at(-1) ?? '', { type, lastModified: 1e12 });
+    Object.defineProperty(result, 'webkitRelativePath', { value: path.includes('/') ? path : '' });
+    // jsdom has no arrayBuffer() on files.
+    result.arrayBuffer ??= async () => strToU8(String(content)).buffer as ArrayBuffer;
+    return result;
+  };
+
+  it('reads files, folders and archives and skips the rest', async () => {
+    const zip = zipSync({
+      'Vault/note.md': strToU8('zipped'),
+      'Vault/.obsidian/x.md': strToU8('no'),
+      '__MACOSX/Vault/note.md': strToU8('no'),
+      'Vault/image.png': strToU8('no'),
+    }) as Uint8Array<ArrayBuffer>;
+    const archive = file('a.zip', zip);
+    archive.arrayBuffer = async () => zip.slice().buffer;
+    const { files, skipped } = await readFiles([
+      file('one.md', '\uFEFFtext\r\nmore'),
+      file('Dir/Sub/two.txt', 'x'),
+      file('photo.jpg', 'x'),
+      file('.git/x.md', 'x'),
+      archive,
+    ]);
+    expect(files.map(({ path }) => path)).toEqual(['one.md', 'Dir/Sub/two.txt', 'Vault/note.md']);
+    expect(skipped).toBe(1);
+
+    library.createFolder('dir');
+    const ids = importNotes(library, files);
+    const [one, two] = ids.map((id) => library.notes.get(id));
+    expect(one).toMatchObject({
+      title: 'one',
+      content: 'text\nmore',
+      folderId: null,
+      updatedAt: 1e12,
+    });
+    expect(folderPath(library.folders, two?.folderId ?? null)).toEqual(['dir', 'Sub']);
+  });
+
+  it('understands file names from macOS', () => {
+    const data = strToU8('text');
+    const [id] = importNotes(library, [{ path: 'Cafe\u0301.md', data, modifiedAt: 1e12 }]);
+    expect(library.notes.get(id ?? '')?.title).toBe('Café');
+  });
+
+  it('writes every note to a file of its own', async () => {
+    const folder = library.createFolder('A/B: plans');
+    add('Same', '1', { folderId: folder.id });
+    add('same', '2', { folderId: folder.id });
+    add('', '3');
+    library.trashNote(add('Trash', '4').id);
+    const { notes } = library.getSnapshot();
+    const files = unzipSync(await buildArchive(notes, library.folders));
+    expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strFromU8(v)]))).toEqual({
+      'A-B- plans/Same.md': '1',
+      'A-B- plans/same (2).md': '2',
+      'Untitled.md': '3',
+    });
+  });
+
+  it('brings everything back that was exported', async () => {
+    const folder = library.createFolder('Travel');
+    // Zip archives only know even seconds.
+    const updatedAt = new Date(2024, 4, 6, 7, 8, 10).getTime();
+    add('Kyoto', '# Kyoto\n\nüñí', { folderId: folder.id, updatedAt });
+    const data = await buildArchive(library.getSnapshot().notes, library.folders);
+    const archive = file('x.zip', data as Uint8Array<ArrayBuffer>);
+    archive.arrayBuffer = async () => data.slice().buffer as ArrayBuffer;
+    const { files } = await readFiles([archive]);
+    const [id] = importNotes(library, files);
+    expect(library.notes.get(id ?? '')).toMatchObject({
+      title: 'Kyoto',
+      content: '# Kyoto\n\nüñí',
+      folderId: folder.id,
+      updatedAt,
+    });
+  });
+});
+
+describe('links between notes', () => {
+  const find = (path: string, from: string | null = null) =>
+    findByPath(library.notes, library.folders, from, path)?.content;
+
+  it('follows relative paths, like other Markdown apps', () => {
+    const work = library.createFolder('Work');
+    const plans = library.createFolder('Plans', work.id);
+    add('Todo', 'top');
+    add('Todo', 'work', { folderId: work.id });
+    add('Next year', 'plans', { folderId: plans.id });
+    expect(find('Todo.md')).toBe('top');
+    expect(find('Todo.md', work.id)).toBe('work');
+    expect(find('../Todo.md', plans.id)).toBe('work');
+    expect(find('/Work/Todo.md', plans.id)).toBe('work');
+    expect(find('Work/Plans/Next%20year.md')).toBe('plans');
+    expect(find('./work/plans/next year')).toBe('plans');
+    expect(find('Todo.md#part', work.id)).toBe('work');
+  });
+
+  it('finds a note that was moved, as long as its name is unique', () => {
+    const work = library.createFolder('Work');
+    add('Unique', 'here', { folderId: work.id });
+    expect(find('Unique.md')).toBe('here');
+    add('Twice', 'a', { folderId: work.id });
+    add('Twice', 'b', { folderId: library.createFolder('Home').id });
+    expect(find('Twice.md')).toBeUndefined();
+  });
+
+  it('ignores the trash and survives broken addresses', () => {
+    library.trashNote(add('Gone', 'x').id);
+    add('100% sure', 'y');
+    expect(find('Gone.md')).toBeUndefined();
+    expect(find('100% sure.md')).toBe('y');
+    expect(find('')).toBeUndefined();
+  });
+});

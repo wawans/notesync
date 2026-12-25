@@ -1,0 +1,499 @@
+/* CodeMirror brings styles of its own. The wrapper class is there to outweigh them. */
+.note-editor {
+  .cm-editor {
+    outline: none !important;
+  }
+
+  /* The page around the editor scrolls, not the editor. Heading marks hang out to the left. */
+  .cm-scroller {
+    height: auto;
+    overflow: visible;
+    font-family: inherit;
+    line-height: inherit;
+  }
+
+  .cm-content {
+    padding: 0;
+    caret-color: var(--pencil);
+  }
+
+  .cm-line {
+    padding: 0;
+  }
+
+  .cm-cursor {
+    margin-left: -1px;
+    border-left: 2px solid var(--pencil);
+  }
+
+  .cm-dropCursor {
+    border-left: 2px solid var(--pencil);
+  }
+
+  .cm-selectionBackground {
+    background: var(--wash-strong) !important;
+  }
+
+  .cm-content ::selection {
+    background: var(--wash-strong);
+  }
+
+  .cm-placeholder {
+    color: var(--ink-faint);
+  }
+
+  /* -------------------------------------------------- names for Markdown */
+
+  .md-mark {
+    color: var(--mark);
+    font-weight: 400;
+    font-style: normal;
+  }
+
+  .md-strong {
+    font-weight: 650;
+  }
+
+  .md-emphasis {
+    font-style: italic;
+  }
+
+  .md-strike {
+    color: var(--ink-faint);
+    text-decoration: line-through;
+  }
+
+  .md-comment,
+  .md-url,
+  .md-label,
+  .cm-tag {
+    color: var(--ink-faint);
+  }
+
+  .md-hashtag {
+    color: var(--pencil);
+  }
+
+  .cm-searchMatch {
+    border-radius: 0.15em;
+    background: var(--marker);
+  }
+
+  .cm-searchMatch-selected {
+    outline: 2px solid var(--pencil);
+  }
+
+  /* Front matter is data. It should not look like a heading or a list. */
+  .cm-front-matter,
+  .cm-front-matter * {
+    color: var(--ink-faint) !important;
+    font-family: var(--font-mono) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 400 !important;
+    font-style: normal !important;
+  }
+
+  .cm-code,
+  .cm-table,
+  .cm-html {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-variant-ligatures: none;
+    line-height: 1.6;
+  }
+}
+
+/* ------------------------------------------------------------ Markdown view */
+
+.note-editor[data-mode='markdown'] {
+  font-family: var(--font-source);
+  font-size: 1rem;
+  line-height: 1.7;
+
+  .md-heading,
+  .md-strong {
+    font-weight: 700;
+  }
+
+  .md-heading .md-mark {
+    font-weight: 400;
+  }
+}
+
+/* -------------------------------------------------------------- visual view */
+
+.note-editor[data-mode='visual'] {
+  font-size: var(--text-size);
+  line-height: var(--text-leading);
+
+  .cm-line {
+    --bar: calc(1.1 * var(--text-size));
+    --bars: repeating-linear-gradient(to right, var(--mark) 0 2px, transparent 2px var(--bar));
+    --quotes: calc(var(--quote, 0) * var(--bar));
+    --lists: calc(var(--depth, 0) * var(--step));
+    /* Like --code, but the selection shines through. It is drawn behind the text. */
+    --box: color-mix(in srgb, var(--ink) 4.5%, transparent);
+    --box-gap: 0.2rem;
+  }
+
+  .cm-h {
+    font-weight: 650;
+    line-height: 1.28;
+    letter-spacing: -0.012em;
+  }
+  .cm-h1 {
+    padding-block: 0.3em 0.15em;
+    font-size: var(--h1);
+  }
+  .cm-h2 {
+    padding-block: 0.3em 0.15em;
+    font-size: var(--h2);
+  }
+  .cm-h3 {
+    padding-block: 0.25em 0.1em;
+    font-size: var(--h3);
+  }
+  .cm-h4,
+  .cm-h5,
+  .cm-h6 {
+    font-size: var(--h4);
+    letter-spacing: 0;
+  }
+  .cm-h5,
+  .cm-h6 {
+    color: var(--ink-soft);
+  }
+
+  /* The marks of a heading hang in the margin and never push the text around. */
+  .cm-hash {
+    display: inline-block;
+    width: calc(var(--hash) * 1ch);
+    margin-left: calc(var(--hash) * -1ch);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    letter-spacing: 0;
+    white-space: pre;
+  }
+
+  /* These are borders, because CodeMirror takes the padding of the first line for that of all. */
+  .cm-quote {
+    border-left: var(--quotes) solid transparent;
+    color: var(--ink-soft);
+    background-image: var(--bars);
+    background-origin: border-box;
+    background-repeat: no-repeat;
+    /* A little less, or else the next bar starts to show where the text begins. */
+    background-size: calc(var(--quotes) - 1px) 100%;
+  }
+
+  .cm-item {
+    border-left: calc(var(--quotes) + var(--lists)) solid transparent;
+  }
+
+  /* They look the same in front of headings and code. */
+  .cm-bullet,
+  .cm-number,
+  .cm-checkbox {
+    display: inline-block;
+    box-sizing: border-box;
+    min-width: var(--step);
+    margin-left: calc(var(--step) * -1);
+    padding-right: 0.5em;
+    color: var(--mark);
+    font-family: var(--font-sans);
+    font-size: var(--text-size);
+    font-weight: 400;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .cm-number {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cm-number * {
+    color: inherit;
+  }
+
+  .cm-done {
+    color: var(--ink-faint);
+  }
+
+  .cm-link {
+    color: var(--pencil);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+    text-underline-offset: 0.18em;
+  }
+
+  .cm-link :is(.md-url, .md-label) {
+    color: inherit;
+  }
+
+  .cm-footnote {
+    color: var(--pencil);
+    font-size: 0.75em;
+    vertical-align: super;
+    line-height: 0;
+  }
+
+  .cm-footnote-label {
+    color: var(--ink-faint);
+    font-size: 0.85em;
+  }
+
+  .cm-inline-code {
+    border-radius: 0.25em;
+    padding: 0.12em 0.32em;
+    background: var(--box);
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    font-variant-ligatures: none;
+  }
+
+  .cm-code {
+    position: relative;
+    margin-left: calc(var(--quotes) + var(--lists));
+    border-left: 0;
+    padding-inline: 1rem;
+    background: var(--box) padding-box;
+    color: var(--ink);
+  }
+
+  /* The bars of a quote are to the left of the box, and so is the marker of an item. */
+  .cm-code.cm-quote::before {
+    position: absolute;
+    inset-block: calc(var(--box-gap) * -1);
+    left: calc((var(--quotes) + var(--lists)) * -1);
+    width: calc(var(--quotes) - 1px);
+    background: var(--bars);
+    content: '';
+  }
+
+  .cm-code :is(.cm-bullet, .cm-number) {
+    margin-inline: calc(var(--step) * -1 - 1rem) 1rem;
+  }
+
+  /* The distance to other lines is a border, because the editor can't measure margins. */
+  .cm-code-open {
+    border-top: var(--box-gap) solid transparent;
+    border-radius:
+      0.375rem 0.375rem 0 0 / calc(0.375rem + var(--box-gap)) calc(0.375rem + var(--box-gap)) 0 0;
+    padding-top: 0.35rem;
+    font-size: 0.75rem;
+  }
+
+  .cm-code-close {
+    border-bottom: var(--box-gap) solid transparent;
+    border-radius:
+      0 0 0.375rem 0.375rem / 0 0 calc(0.375rem + var(--box-gap)) calc(0.375rem + var(--box-gap));
+    padding-bottom: 0.35rem;
+    font-size: 0.75rem;
+  }
+
+  .cm-code-info {
+    color: var(--ink-faint);
+  }
+
+  .cm-html,
+  .cm-reference {
+    color: var(--ink-faint);
+    font-size: 0.8125rem;
+  }
+
+  .cm-rule {
+    display: inline-block;
+    width: 100%;
+    height: 1px;
+    background: var(--line-strong);
+    vertical-align: middle;
+  }
+
+  .cm-image img {
+    display: inline-block;
+    max-width: 100%;
+    max-height: 32rem;
+    border-radius: 0.25rem;
+    vertical-align: bottom;
+  }
+
+  .cm-image-missing {
+    display: inline-block;
+    border: 1px dashed var(--line-strong);
+    border-radius: 0.25rem;
+    padding: 0.3em 0.7em;
+    color: var(--ink-faint);
+    font-size: 0.875rem;
+  }
+
+  .cm-table-widget {
+    padding-block: 0.2em;
+    cursor: text;
+  }
+}
+
+/* On a phone the marks are left out, because there is no margin to hang them in. */
+@media (max-width: 639px) {
+  .note-editor[data-mode='visual'] {
+    --step: calc(1.6 * var(--text-size));
+  }
+}
+
+/* ------------------------------------------------------- popups and the search */
+
+.note-editor {
+  .cm-tooltip {
+    border: 1px solid var(--line-strong);
+    border-radius: 0.375rem;
+    background: var(--paper);
+    color: var(--ink);
+    box-shadow:
+      0 1px 2px var(--shadow),
+      0 8px 24px -6px var(--shadow);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  .cm-tooltip.cm-link-tip {
+    margin-top: 0.25rem;
+    overflow: hidden;
+  }
+
+  .cm-link-tip button {
+    display: block;
+    max-width: min(24rem, 80vw);
+    padding: 0.35rem 0.6rem;
+    overflow: hidden;
+    color: var(--pencil);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &::after {
+      content: ' ↗';
+    }
+
+    &:hover {
+      background: var(--wash);
+    }
+  }
+
+  .cm-tooltip.cm-tooltip-autocomplete > ul {
+    max-height: 14rem;
+    padding: 0.25rem;
+    font-family: inherit;
+
+    > li {
+      border-radius: 0.25rem;
+      padding: 0.2rem 0.5rem;
+    }
+
+    > li[aria-selected] {
+      background: var(--wash-strong);
+      color: var(--ink);
+    }
+  }
+
+  .cm-completionMatchedText {
+    color: var(--pencil);
+    text-decoration: none;
+  }
+
+  .cm-panels {
+    z-index: 5;
+    border: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+  }
+
+  .cm-panels-top {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .cm-panel.cm-search {
+    padding: 0.6rem 2rem 0.2rem 0;
+
+    > * {
+      margin: 0 0.4rem 0.4rem 0;
+      vertical-align: middle;
+    }
+
+    label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      margin-inline: 0.25rem 0.5rem;
+      color: var(--ink-soft);
+      font-size: 0.75rem;
+    }
+
+    /* Puts a cursor at every hit. The other buttons cover what notes need. */
+    [name='select'] {
+      display: none;
+    }
+
+    input[type='checkbox'] {
+      margin: 0;
+      accent-color: var(--pencil);
+    }
+
+    .cm-textfield {
+      width: 13rem;
+      max-width: 60vw;
+      border: 1px solid var(--line-strong);
+      border-radius: 0.375rem;
+      padding: 0.3rem 0.55rem;
+      background: var(--paper);
+      font-size: 0.8125rem;
+
+      &:focus {
+        border-color: var(--pencil);
+        outline: none;
+      }
+    }
+
+    .cm-button {
+      border: 1px solid var(--line-strong);
+      border-radius: 0.375rem;
+      padding: 0.3rem 0.6rem;
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 0.75rem;
+      font-weight: 500;
+
+      &:hover {
+        background: var(--wash);
+      }
+    }
+
+    [name='close'] {
+      top: 0.65rem;
+      right: 0;
+      width: 1.65rem;
+      height: 1.65rem;
+      border-radius: 0.375rem;
+      color: var(--ink-soft);
+      font-size: 1.15rem;
+      line-height: 1;
+
+      &:hover {
+        background: var(--wash);
+      }
+    }
+
+    /* Enough room for a finger, and no zooming in on iPhones, which they do below 16px. */
+    @media (pointer: coarse) {
+      .cm-textfield {
+        width: 11rem;
+        font-size: 1rem;
+      }
+
+      .cm-button {
+        padding-block: 0.55rem;
+      }
+    }
+  }
+}

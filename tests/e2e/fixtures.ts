@@ -1,0 +1,266 @@
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { serve } from '@hono/node-server';
+import {
+  type BrowserContext,
+  type BrowserContextOptions,
+  test as base,
+  expect,
+  type Locator,
+  type Page,
+} from '@playwright/test';
+import { createApp } from '../../server/app.ts';
+import { loadConfig } from '../../server/config.ts';
+import { DRIVE_SCOPE } from '../../server/google.ts';
+import { FakeDrive } from '../support/fake-drive.ts';
+
+export { expect };
+
+/** Google's sign-in, as far as the server and the browser get to see it. */
+class FakeGoogle {
+  readonly drive = new FakeDrive();
+  /** What a person does on Google's consent page. */
+  consent: 'allow' | 'deny' = 'allow';
+  /** False after the access was withdrawn in the Google account. */
+  isGrantValid = true;
+  /** Browsers without a connection. Playwright would answer their requests all the same. */
+  readonly offline = new Set<BrowserContext>();
+
+  /** Stands in for oauth2.googleapis.com, which only the server talks to. */
+  readonly tokens = async (_input: unknown, init?: RequestInit): Promise<Response> => {
+    const form = new URLSearchParams(String(init?.body));
+    if (form.get('grant_type') === 'refresh_token' && !this.isGrantValid) {
+      return Response.json({ error: 'invalid_grant' }, { status: 400 });
+    }
+    this.isGrantValid = true;
+    return Response.json({
+      access_token: 'token',
+      expires_in: 3599,
+      refresh_token: 'refresh-token',
+      scope: DRIVE_SCOPE,
+    });
+  };
+
+  /** Answers what the browser sends to Google. Nothing in these tests ever gets there. */
+  async attach(context: BrowserContext): Promise<void> {
+    // Redirects can't be intercepted, so the way to Google is cut short before it starts.
+    await context.route('**/api/auth/login', async (route) => {
+      const url = new URL(route.request().url());
+      const headers = { ...(await route.request().allHeaders()), host: url.host };
+      url.hostname = '127.0.0.1';
+      const response = await route.fetch({ url: url.href, headers, maxRedirects: 0 });
+      const consentPage = new URL(response.headers().location ?? '');
+      const back = new URL(consentPage.searchParams.get('redirect_uri') ?? '');
+      back.searchParams.set('state', consentPage.searchParams.get('state') ?? '');
+      if (this.consent === 'allow') back.searchParams.set('code', 'code');
+      else back.searchParams.set('error', 'access_denied');
+      // Not another redirect, because WebKit doesn't take those from a test.
+      await route.fulfill({
+        headers: {
+          'content-type': 'text/html',
+          'set-cookie': response.headers()['set-cookie'] ?? '',
+        },
+        body: `<meta http-equiv="refresh" content="0; url=${back.href.replaceAll('&', '&amp;')}">`,
+      });
+    });
+    await context.route('https://www.googleapis.com/**', async (route) => {
+      if (this.offline.has(context)) return route.abort('internetdisconnected');
+      const request = route.request();
+      try {
+        const response = await this.drive.fetch(request.url(), {
+          method: request.method(),
+          headers: await request.allHeaders(),
+          body: request.postData() ?? undefined,
+        });
+        await route.fulfill({
+          status: response.status,
+          headers: {
+            'access-control-allow-origin': '*',
+            'content-type': response.headers.get('content-type') ?? 'text/plain',
+          },
+          body: Buffer.from(await response.arrayBuffer()),
+        });
+      } catch {
+        await route.abort().catch(() => {});
+      }
+    });
+  }
+}
+
+/** One browser window with the app in it. */
+export class Device {
+  readonly page: Page;
+  readonly context: BrowserContext;
+  readonly url: string;
+  readonly #google: FakeGoogle;
+
+  constructor(page: Page, url: string, google: FakeGoogle) {
+    this.page = page;
+    this.context = page.context();
+    this.url = url;
+    this.#google = google;
+  }
+
+  async setOffline(isOffline: boolean): Promise<void> {
+    if (isOffline) this.#google.offline.add(this.context);
+    else this.#google.offline.delete(this.context);
+    await this.context.setOffline(isOffline);
+  }
+
+  async open(hash = ''): Promise<void> {
+    await this.page.goto(this.url + hash);
+    await expect(this.page.getByRole('region').first()).toBeVisible();
+    await this.page.evaluate(() => document.fonts.ready.then(() => {}));
+  }
+
+  get list(): Locator {
+    return this.page.locator('[data-note]');
+  }
+
+  get sidebar(): Locator {
+    return this.page.getByRole('navigation', { name: 'Library' });
+  }
+
+  get note(): Locator {
+    return this.page.getByRole('region', { name: 'Note', exact: true });
+  }
+
+  get title(): Locator {
+    return this.page.getByRole('textbox', { name: 'Title' });
+  }
+
+  get text(): Locator {
+    return this.page.getByRole('textbox', { name: 'Note text' });
+  }
+
+  get preview(): Locator {
+    return this.page.locator('.prose:not(.cm-table-widget)');
+  }
+
+  async view(name: 'Visual' | 'Markdown' | 'Split' | 'Preview'): Promise<void> {
+    await this.page.getByRole('button', { name, exact: true }).click();
+  }
+
+  /** Creates a note the way a person does, with plain Markdown pasted as its text. */
+  async write(title: string, text = ''): Promise<void> {
+    await this.page.keyboard.press('Alt+n');
+    await expect(this.title).toBeFocused();
+    await this.page.keyboard.type(title);
+    await this.page.keyboard.press('Enter');
+    await this.paste(text);
+  }
+
+  async paste(text: string): Promise<void> {
+    await this.text.evaluate((element, data) => {
+      const clipboardData = new DataTransfer();
+      const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+      // Firefox replaces the given object with one of its own, so it is filled only now.
+      event.clipboardData?.setData('text/plain', data);
+      element.dispatchEvent(event);
+    }, text);
+  }
+
+  async openNote(title: string): Promise<void> {
+    await this.list.filter({ hasText: title }).getByRole('link').click();
+    await expect(this.title).toHaveValue(title);
+  }
+
+  /** The text of the open note, exactly as it is stored. */
+  source(): Promise<string> {
+    return this.page.evaluate(async () => {
+      const id = decodeURIComponent(window.location.hash.split('/note/')[1] ?? '');
+      // Changes reach the database after a short pause.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open('notesync');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const row = await new Promise<{ row: { content: string } } | undefined>((resolve) => {
+        const request = db.transaction('notes').objectStore('notes').get(id);
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      return row?.row.content ?? '';
+    });
+  }
+
+  get status(): Locator {
+    return this.sidebar.locator('[aria-live]');
+  }
+
+  async connect(): Promise<void> {
+    await this.sidebar.getByRole('button', { name: 'Connect Google Drive' }).click();
+    await this.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Connect Google Drive' })
+      .click();
+    await expect(this.page.getByText('Google Drive is connected.')).toBeVisible();
+    await this.synced();
+  }
+
+  /** Waits until there is nothing left to send. */
+  async synced(): Promise<void> {
+    await expect(this.status).toHaveText(/^Synced/, { timeout: 15_000 });
+    await expect(this.page.getByLabel('Not in Google Drive yet')).toHaveCount(0, {
+      timeout: 15_000,
+    });
+    await expect(this.status).toHaveText(/^Synced/);
+  }
+
+  async syncNow(): Promise<void> {
+    await this.page.keyboard.press('Control+s');
+    await this.synced();
+  }
+}
+
+interface Fixtures {
+  google: FakeGoogle;
+  /** The built app. */
+  clientDir: string;
+  server: { url: string; stop: () => void };
+  /** Opens the app in a browser of its own, as on another computer or phone. */
+  newDevice: (options?: BrowserContextOptions) => Promise<Device>;
+  app: Device;
+}
+
+export const test = base.extend<Fixtures>({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright insists on a pattern here
+  google: async ({}, use) => use(new FakeGoogle()),
+
+  // biome-ignore lint/correctness/noEmptyPattern: the same
+  clientDir: async ({}, use) => use(path.resolve(import.meta.dirname, '../../dist')),
+
+  server: async ({ google, clientDir }, use) => {
+    const app = createApp({
+      config: loadConfig({ GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' }),
+      clientDir: path.relative(process.cwd(), clientDir),
+      fetcher: google.tokens as typeof fetch,
+    });
+    const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+    await new Promise((resolve) => server.once('listening', resolve));
+    const stop = () => {
+      server.close();
+      if ('closeAllConnections' in server) server.closeAllConnections();
+    };
+    await use({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, stop });
+    stop();
+  },
+
+  newDevice: async ({ browser, google, server }, use) => {
+    const contexts: BrowserContext[] = [];
+    await use(async (options) => {
+      const context = await browser.newContext(options);
+      contexts.push(context);
+      await google.attach(context);
+      return new Device(await context.newPage(), server.url, google);
+    });
+    for (const context of contexts) await context.close();
+  },
+
+  app: async ({ newDevice, contextOptions }, use) => {
+    const device = await newDevice(contextOptions);
+    await device.open();
+    await use(device);
+  },
+});

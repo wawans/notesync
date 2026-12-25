@@ -1,0 +1,112 @@
+/* The page a note is written on. It scrolls as a whole, title included. */
+.note-page {
+  container-type: inline-size;
+  scroll-padding-block: 4rem;
+}
+
+.note-column {
+  max-width: 48.5rem;
+  min-height: 100%;
+  margin-inline: auto;
+  /* The last line can be scrolled up to the middle of the screen. */
+  padding: 1.5rem 1.25rem 45vh;
+}
+
+/* Room on the left for the number signs of headings, which hang out into the margin. */
+@container (min-width: 27rem) {
+  .note-column {
+    padding: 2.75rem 3.25rem 45vh;
+  }
+}
+
+.note-title {
+  font-size: 1.75rem;
+  font-weight: 680;
+  line-height: 2.125rem;
+  letter-spacing: -0.021em;
+  overflow-wrap: break-word;
+}
+
+@container (min-width: 27rem) {
+  .note-title {
+    font-size: 2rem;
+    line-height: 2.5rem;
+  }
+}
+
+/* On paper only the finished note remains, in black. */
+@media print {
+  @page {
+    margin: 18mm 16mm;
+  }
+
+  /* The extra element name outweighs the themes. */
+  html:root {
+    color-scheme: light;
+    --paper: white;
+    --ink: black;
+    --ink-soft: oklch(0.35 0 0);
+    --ink-faint: oklch(0.45 0 0);
+    --line: oklch(0.85 0 0);
+    --line-strong: oklch(0.65 0 0);
+    --pencil: black;
+    --mark: oklch(0.45 0 0);
+    --code: oklch(0.96 0 0);
+  }
+
+  html,
+  body,
+  #root,
+  #root :is(div, main, section):has(.note-page) {
+    display: block;
+    height: auto;
+    overflow: visible;
+    background: none;
+  }
+
+  .note-page {
+    container-type: normal;
+    overflow: visible !important;
+  }
+
+  .note-column {
+    max-width: none;
+    padding: 0;
+  }
+
+  .note-title {
+    margin-bottom: 1rem;
+  }
+
+  .prose {
+    font-size: 11pt;
+
+    :is(h1, h2, h3, h4, h5, h6) {
+      break-after: avoid;
+    }
+
+    :is(pre, blockquote, tr, img) {
+      break-inside: avoid;
+    }
+
+    pre {
+      white-space: pre-wrap;
+    }
+
+    /* Browsers leave out backgrounds, but these two mean something. */
+    :is(.task-box, mark) {
+      print-color-adjust: exact;
+    }
+
+    .code-copy {
+      display: none;
+    }
+
+    a[href^='http']::after {
+      content: ' (' attr(href) ')';
+      color: var(--ink-faint);
+      font-size: 0.85em;
+      overflow-wrap: anywhere;
+    }
+  }
+}

@@ -1,0 +1,36 @@
+# docker compose up -d                    NoteSync on http://localhost:8080
+# docker compose --profile https up -d    the same, and https on the domain in PUBLIC_URL
+#
+# Settings are read from a file named .env, see .env.example.
+services:
+  notesync:
+    build: .
+    image: notesync
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: 8080
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    # It has nothing to store: notes are in the browser and in Google Drive.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Gets a certificate by itself. The domain has to point to this machine, with ports 80 and 443 open.
+  caddy:
+    profiles: [https]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${PUBLIC_URL:-https://localhost} --to notesync:8080
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+
+volumes:
+  caddy:

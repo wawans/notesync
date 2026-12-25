@@ -1,0 +1,209 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource-variable/ibm-plex-sans/wght-italic.css';
+@import '@fontsource/ia-writer-quattro/400.css';
+@import '@fontsource/ia-writer-quattro/400-italic.css';
+@import '@fontsource/ia-writer-quattro/700.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+@import './prose.css';
+@import './editor.css';
+@import './note.css';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/*
+ * Editors used to mark up manuscripts with a light blue pencil, because that blue did not show up
+ * in print. Markdown works the same way: the marks are there for the writer and gone in the
+ * result. So everything that is syntax here is written in pencil blue.
+ */
+:root {
+  color-scheme: light;
+  --desk: oklch(0.957 0.007 236);
+  --tray: oklch(0.977 0.004 236);
+  --paper: oklch(0.995 0.001 236);
+  --ink: oklch(0.27 0.035 256);
+  --ink-soft: oklch(0.45 0.028 252);
+  --ink-faint: oklch(0.53 0.022 248);
+  --line: oklch(0.9 0.009 238);
+  --line-strong: oklch(0.82 0.014 238);
+  --pencil: oklch(0.53 0.118 236);
+  --mark: oklch(0.55 0.1 232);
+  --wash: oklch(0.53 0.118 236 / 0.09);
+  --wash-strong: oklch(0.53 0.118 236 / 0.16);
+  --red: oklch(0.54 0.185 27);
+  --red-wash: oklch(0.54 0.185 27 / 0.09);
+  --marker: oklch(0.92 0.145 100);
+  --code: oklch(0.966 0.006 236);
+  --shadow: oklch(0.3 0.05 256 / 0.14);
+  --veil: oklch(0.3 0.04 256 / 0.28);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --desk: oklch(0.182 0.011 250);
+  --tray: oklch(0.2 0.011 250);
+  --paper: oklch(0.223 0.011 250);
+  --ink: oklch(0.91 0.01 240);
+  --ink-soft: oklch(0.75 0.014 242);
+  --ink-faint: oklch(0.69 0.016 244);
+  --line: oklch(0.3 0.012 248);
+  --line-strong: oklch(0.4 0.014 248);
+  --pencil: oklch(0.76 0.098 230);
+  --mark: oklch(0.65 0.085 232);
+  --wash: oklch(0.76 0.098 230 / 0.1);
+  --wash-strong: oklch(0.76 0.098 230 / 0.19);
+  --red: oklch(0.71 0.155 25);
+  --red-wash: oklch(0.71 0.155 25 / 0.13);
+  --marker: oklch(0.5 0.1 95);
+  --code: oklch(0.255 0.012 250);
+  --shadow: oklch(0 0 0 / 0.45);
+  --veil: oklch(0.1 0.01 250 / 0.6);
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-desk: var(--desk);
+  --color-tray: var(--tray);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-soft: var(--ink-soft);
+  --color-faint: var(--ink-faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-pencil: var(--pencil);
+  --color-mark: var(--mark);
+  --color-wash: var(--wash);
+  --color-wash-strong: var(--wash-strong);
+  --color-red: var(--red);
+  --color-red-wash: var(--red-wash);
+  --color-marker: var(--marker);
+  --color-code: var(--code);
+  --font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --font-source: 'iA Writer Quattro', 'IBM Plex Mono', ui-monospace, monospace;
+  --shadow-popup: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
+}
+
+@layer base {
+  html {
+    height: 100%;
+    background: var(--desk);
+    color: var(--ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    height: 100%;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    overflow: hidden;
+  }
+
+  #root {
+    /* Popups live next to this element and always have to be above it. */
+    isolation: isolate;
+    /* Set where the keyboard covers the page (see followKeyboard). */
+    height: var(--app-height, 100%);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--pencil);
+    outline-offset: 1px;
+  }
+
+  ::selection {
+    background: var(--wash-strong);
+  }
+
+  button,
+  [role='button'],
+  summary {
+    cursor: default;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--ink-faint);
+    opacity: 1;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+}
+
+/* Search hits, drawn like a highlighter pen: over the text, not as a box around it. */
+.hit {
+  border-radius: 0.15em;
+  background: var(--marker);
+  color: inherit;
+}
+
+@keyframes arrow-right {
+  from {
+    transform: translateX(-2px);
+  }
+  50% {
+    transform: translateX(2px);
+  }
+  to {
+    transform: translateX(-2px);
+  }
+}
+
+/* Short messages at the bottom of the screen. */
+[data-sonner-toaster] {
+  --normal-bg: var(--paper) !important;
+  --normal-text: var(--ink) !important;
+  --normal-border: var(--line-strong) !important;
+  --border-radius: 0.5rem !important;
+  font-family: var(--font-sans) !important;
+
+  [data-sonner-toast] {
+    box-shadow: var(--shadow-popup) !important;
+  }
+
+  [data-description] {
+    color: var(--ink-soft) !important;
+  }
+
+  [data-type='error'] [data-icon] {
+    color: var(--red);
+  }
+
+  [data-type='success'] [data-icon] {
+    color: var(--pencil);
+  }
+
+  [data-button] {
+    background: none !important;
+    color: var(--pencil) !important;
+    font-size: 0.8125rem !important;
+    font-weight: 600 !important;
+
+    &:hover {
+      background: var(--wash) !important;
+    }
+  }
+}
+
+/* The strokes of the "#" in the logo are arrows. While syncing they slide past each other. */
+.logo-syncing .logo-out {
+  animation: arrow-right 1.6s ease-in-out infinite;
+}
+
+.logo-syncing .logo-in {
+  animation: arrow-right 1.6s ease-in-out infinite reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

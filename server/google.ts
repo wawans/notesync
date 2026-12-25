@@ -1,0 +1,105 @@
+const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+
+/**
+ * Per-file access: NoteSync can only see files it created. This is a non-sensitive scope, so a
+ * self-hosted OAuth client needs no Google security review. Asking for this scope alone also keeps
+ * the consent screen a plain allow/deny without per-permission checkboxes.
+ */
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+export interface GoogleClient {
+  clientId: string;
+  clientSecret: string;
+}
+
+export interface TokenSet {
+  accessToken: string;
+  expiresIn: number;
+  refreshToken: string | null;
+  scopes: string[];
+}
+
+/** Google rejected the code or refresh token: the user has to go through consent again. */
+export class GrantRejected extends Error {}
+
+/** Anything else that went wrong while talking to Google. */
+export class GoogleUnavailable extends Error {}
+
+export function authorizationUrl(client: GoogleClient, redirectUri: string, state: string): string {
+  const url = new URL(AUTH_URL);
+  url.search = new URLSearchParams({
+    client_id: client.clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: DRIVE_SCOPE,
+    state,
+    access_type: 'offline',
+    // Google only returns a refresh token on consent, and every device needs its own.
+    prompt: 'consent',
+  }).toString();
+  return url.toString();
+}
+
+async function requestToken(
+  fetcher: typeof fetch,
+  client: GoogleClient,
+  params: Record<string, string>,
+): Promise<TokenSet> {
+  let response: Response;
+  let body: Record<string, unknown>;
+  try {
+    response = await fetcher(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: client.clientId,
+        client_secret: client.clientSecret,
+        ...params,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    body = (await response.json()) as Record<string, unknown>;
+  } catch (cause) {
+    throw new GoogleUnavailable('Could not reach Google', { cause });
+  }
+
+  if (!response.ok) {
+    const code = String(body.error ?? response.status);
+    const detail = [code, body.error_description].filter(Boolean).join(': ');
+    if (code === 'invalid_grant') throw new GrantRejected(detail);
+    throw new GoogleUnavailable(`Google token request failed: ${detail}`);
+  }
+
+  return {
+    accessToken: String(body.access_token),
+    // An hour is what Google always gives.
+    expiresIn: Number(body.expires_in) || 3600,
+    refreshToken: typeof body.refresh_token === 'string' ? body.refresh_token : null,
+    scopes: String(body.scope ?? '').split(' '),
+  };
+}
+
+export function exchangeCode(
+  fetcher: typeof fetch,
+  client: GoogleClient,
+  code: string,
+  redirectUri: string,
+): Promise<TokenSet> {
+  return requestToken(fetcher, client, {
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri,
+  });
+}
+
+export function refreshAccessToken(
+  fetcher: typeof fetch,
+  client: GoogleClient,
+  refreshToken: string,
+): Promise<TokenSet> {
+  return requestToken(fetcher, client, {
+    grant_type: 'refresh_token',
+    refresh_token: refreshToken,
+  });
+}

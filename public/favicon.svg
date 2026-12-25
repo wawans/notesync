@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>NoteSync</title>
+  <rect width="24" height="24" rx="5" fill="#04709f"/>
+  <g transform="translate(2.4 2.4) scale(0.8)" fill="none"
+    stroke="#fdfeff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.6 3.5 7.4 20.5M16.6 3.5l-2.2 17"/>
+    <path d="M3.5 9h17.5M18.4 6.2 21.2 9l-2.8 2.8"/>
+    <path d="M20.5 15.5H3M5.6 12.7 2.8 15.5l2.8 2.8"/>
+  </g>
+</svg>

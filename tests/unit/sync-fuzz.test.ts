@@ -1,0 +1,187 @@
+import { expect, test } from 'vitest';
+import type { Id } from '../../src/library/types.ts';
+import { OfflineError } from '../../src/sync/drive.ts';
+import { Device } from '../support/device.ts';
+import { FakeDrive, type Fault } from '../support/fake-drive.ts';
+
+/** Small seeded generator (mulberry32), so that a failing run can be repeated. */
+function randomizer(seed: number) {
+  let state = seed;
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    chance: (probability: number) => next() < probability,
+    pick: <T>(items: readonly T[]): T | undefined => items[Math.floor(next() * items.length)],
+    int: (max: number) => Math.floor(next() * max),
+  };
+}
+
+type Random = ReturnType<typeof randomizer>;
+
+/** Every edit adds a word nobody ever removes, so lost text is easy to spot. */
+class Journal {
+  readonly words: string[] = [];
+
+  add(): string {
+    const word = `w${this.words.length}`;
+    this.words.push(word);
+    return word;
+  }
+}
+
+function edit(random: Random, content: string, word: string): string {
+  const lines = content.split('\n');
+  const at = random.int(lines.length);
+  if (random.chance(0.4)) lines.splice(at, 0, word);
+  else lines[at] = random.chance(0.5) ? `${lines[at]} ${word}` : `${word} ${lines[at]}`;
+  return lines.join('\n');
+}
+
+function act(random: Random, { library }: Device, journal: Journal): void {
+  const { notes, folders } = library.getSnapshot();
+  const live = notes.filter((note) => note.trashedAt === null);
+  const note = random.pick(live);
+  const folder = random.pick(folders);
+  const folderId: Id | null = random.chance(0.3) ? null : (folder?.id ?? null);
+
+  switch (random.int(12)) {
+    case 0:
+    case 1:
+      library.createNote({ title: `N${random.int(6)}`, content: journal.add(), folderId });
+      return;
+    case 2:
+      if (note) library.setTitle(note.id, `N${random.int(6)}`);
+      return;
+    case 3:
+      if (note) library.moveNote(note.id, folderId);
+      return;
+    case 4:
+      if (note) library.setPinned(note.id, !note.pinned);
+      return;
+    case 5:
+      if (note) library.trashNote(note.id);
+      return;
+    case 6: {
+      const trashed = random.pick(notes.filter((each) => each.trashedAt !== null));
+      if (trashed) library.restoreNote(trashed.id);
+      return;
+    }
+    case 7:
+      library.createFolder(`F${random.int(4)}`, folderId);
+      return;
+    case 8:
+      if (!folder) return;
+      if (random.chance(0.5)) library.renameFolder(folder.id, `F${random.int(4)}`);
+      else library.moveFolder(folder.id, folderId);
+      return;
+    case 9:
+      if (folder && random.chance(0.4)) library.deleteFolder(folder.id);
+      return;
+    default:
+      if (note) library.setContent(note.id, edit(random, note.content, journal.add()));
+  }
+}
+
+/** What a person might do in the Drive web interface in the meantime. */
+function meddle(random: Random, drive: FakeDrive, journal: Journal): void {
+  const own = [...drive.files.values()].filter((file) => drive.path(file).startsWith('NoteSync/'));
+  const file = random.pick(own.filter((each) => !drive.isTrashed(each)));
+  if (!file) return;
+  const isNote = file.content !== null;
+  switch (random.int(4)) {
+    case 0:
+      drive.trash(file.id);
+      return;
+    case 1:
+      drive.rename(file.id, isNote ? `N${random.int(6)}.md` : `F${random.int(4)}`);
+      return;
+    case 2: {
+      const trashed = random.pick(own.filter((each) => each.trashed));
+      if (trashed) drive.untrash(trashed.id);
+      return;
+    }
+    default:
+      if (isNote) drive.write(file.id, edit(random, file.content ?? '', journal.add()));
+  }
+}
+
+async function run(seed: number): Promise<void> {
+  const random = randomizer(seed);
+  const drive = new FakeDrive();
+  const devices = await Promise.all([1, 2, 3].map(() => Device.create(drive)));
+  const journal = new Journal();
+  const reliability = random.pick([1, 0.97, 0.9]) ?? 1;
+  const faults: Fault[] = ['drop', 'lose', 429, 500];
+
+  for (let step = 0; step < 60; step++) {
+    const device = random.pick(devices) as Device;
+    if (random.chance(0.06)) meddle(random, drive, journal);
+    if (random.chance(0.7)) {
+      act(random, device, journal);
+      continue;
+    }
+    drive.fault = () => (random.chance(reliability) ? null : (random.pick(faults) ?? null));
+    // Keep working while the sync runs.
+    drive.onRequest = () => {
+      if (random.chance(0.05)) act(random, device, journal);
+    };
+    try {
+      await device.sync({ full: random.chance(0.1) });
+    } catch (error) {
+      if (!(error instanceof OfflineError) && !String(error).includes('500')) throw error;
+    }
+  }
+
+  drive.fault = () => null;
+  drive.onRequest = () => {};
+  // Everyone needs a turn to publish, then another to hear about the rest.
+  let rounds = 0;
+  do {
+    for (const device of devices) await device.sync();
+    rounds++;
+  } while (
+    rounds < 12 &&
+    (rounds < 3 || devices.some((device) => device.engine.hasPendingChanges()))
+  );
+
+  const [first, ...others] = devices.map((device) => device.outline());
+  expect(devices.filter((device) => device.engine.hasPendingChanges())).toEqual([]);
+  for (const other of others) expect(other).toEqual(first);
+
+  // Drive holds the same thing.
+  const inDrive = [...drive.files.values()]
+    .filter((file) => !drive.isTrashed(file) && file.name !== 'NoteSync')
+    .map((file) => {
+      const path = drive.path(file).replace('NoteSync/', '');
+      if (file.content === null) return `${path}/`;
+      return `${path.replace(/\.md$/, '')}${file.appProperties.pinned ? ' *' : ''} = ${file.content}`;
+    });
+  expect(inDrive.sort()).toEqual(first);
+
+  // Nothing anyone wrote has vanished. It may be in a trash, but it is somewhere. Notes that were
+  // deleted before their first upload only exist in the trash of the device they were written on.
+  const written = new Set(
+    [
+      ...[...drive.files.values()].map((file) => file.content ?? ''),
+      ...devices.flatMap((device) => device.trash().map((note) => note.content)),
+    ].flatMap((content) => content.split(/\s+/)),
+  );
+  expect(journal.words.filter((word) => !written.has(word))).toEqual([]);
+  for (const device of devices) device.library.close();
+}
+
+const RUNS = Number(process.env.FUZZ_RUNS ?? 150);
+const FIRST_SEED = Number(process.env.FUZZ_SEED ?? 1);
+
+test(`three devices agree and lose nothing in ${RUNS} random histories`, async () => {
+  for (let seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed++) {
+    await run(seed).catch((error: Error) => {
+      error.message = `[seed ${seed}] ${error.message}`;
+      throw error;
+    });
+  }
+}, 120_000);
