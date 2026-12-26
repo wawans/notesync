@@ -1,5 +1,15 @@
+import {
+  createEmbed,
+  markLink,
+  NOWHERE,
+  type NoteRenderer,
+  refresh,
+  type Surroundings,
+  setSize,
+} from './embeds.ts';
 import { highlightElement } from './highlight.ts';
-import { type Block, renderBlocks, sanitize } from './render.ts';
+import { type Block, findSection, renderBlocks, sanitize } from './render.ts';
+import { splitFrontMatter } from './source.ts';
 
 /** DOMPurify puts this before every id, which keeps notes from shadowing anything in the page. */
 const ID_PREFIX = 'user-content-';
@@ -18,8 +28,19 @@ function taskLabel(slot: HTMLElement): string {
   return text.trim().slice(0, 100) || 'Task';
 }
 
+/** Pictures and the like from the library. The sanitizer has put their address aside. */
+function fillEmbeds(fragment: DocumentFragment, source: Surroundings, render: NoteRenderer | null) {
+  for (const media of fragment.querySelectorAll('[data-src]')) {
+    const [alt, width] = ['alt', 'width'].map((name) => media.getAttribute(name) ?? '');
+    const address = media.getAttribute('data-src') ?? '';
+    const text = /^\d+$/.test(width ?? '') ? `${alt}|${width}` : (alt ?? '');
+    const place = media.localName === 'source' ? media.parentElement : media;
+    place?.replaceWith(createEmbed({ address, text, source, render }));
+  }
+}
+
 /** Turns inert HTML into something to click on. */
-function enhance(fragment: DocumentFragment): void {
+function enhance(fragment: DocumentFragment, source: Surroundings, isInner: boolean): void {
   for (const slot of fragment.querySelectorAll<HTMLElement>('[data-task]')) {
     const box = document.createElement('input');
     box.type = 'checkbox';
@@ -30,11 +51,16 @@ function enhance(fragment: DocumentFragment): void {
     slot.replaceWith(box);
   }
   for (const link of fragment.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-    if (!/^https?:/i.test(link.getAttribute('href') ?? '')) continue;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
+    if (/^https?:/i.test(link.getAttribute('href') ?? '')) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    } else {
+      markLink(link, source);
+    }
   }
-  for (const image of fragment.querySelectorAll('img')) {
+  for (const image of fragment.querySelectorAll('img:not([data-src])')) {
+    if (!(image instanceof HTMLImageElement)) continue;
+    setSize(image, image.alt);
     image.loading = 'lazy';
     image.decoding = 'async';
     image.referrerPolicy = 'no-referrer';
@@ -53,22 +79,37 @@ function enhance(fragment: DocumentFragment): void {
     pre.replaceWith(frame);
     frame.append(pre, copy);
   }
+  fillEmbeds(fragment, source, isInner ? null : renderNote);
 }
 
-function build(html: string): ChildNode[] {
+function build(html: string, source: Surroundings, isInner = false): ChildNode[] {
   const fragment = sanitize(html);
-  enhance(fragment);
+  enhance(fragment, source, isInner);
   return [...fragment.childNodes];
 }
 
 /** For small pieces outside the preview, such as tables in the visual editor. */
-export function renderNodes(content: string): ChildNode[] {
-  return build(
-    renderBlocks(content)
-      .map((block) => block.html)
-      .join('\n'),
-  );
+export function renderNodes(content: string, source = NOWHERE, isInner = false): ChildNode[] {
+  const blocks = renderBlocks(content).map((block) => block.html);
+  return build(blocks.join('\n'), source, isInner);
 }
+
+/** Shows a note inside of another one. */
+export const renderNote: NoteRenderer = ({ content }, anchor, source) => {
+  const section = anchor ? findSection(content, anchor) : null;
+  const text = section
+    ? content.split('\n').slice(section.line, section.end).join('\n')
+    : splitFrontMatter(content).body;
+  const root = document.createElement('div');
+  root.append(...renderNodes(text, source, true));
+  // Lines and names are only for finding something in the note around it.
+  for (const marked of root.querySelectorAll('[data-line], [id]')) {
+    marked.removeAttribute('data-line');
+    marked.removeAttribute('id');
+  }
+  for (const box of root.querySelectorAll<HTMLInputElement>('.task-box')) box.disabled = true;
+  return [...root.childNodes];
+};
 
 /**
  * Shows a rendered note inside `root`. An update only replaces the blocks that changed, so images
@@ -76,14 +117,21 @@ export function renderNodes(content: string): ChildNode[] {
  */
 export class PreviewDom {
   readonly root: HTMLElement;
+  readonly #source: Surroundings;
   #blocks: ShownBlock[] = [];
   #positions: { line: number; top: number }[] | null = null;
   /** The size of the preview when the positions were measured. */
   #size = '';
   #lineCount = 1;
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, source = NOWHERE) {
     this.root = root;
+    this.#source = source;
+  }
+
+  /** Has to be called when something in the library has changed. */
+  refresh(): void {
+    refresh(this.root, this.#source);
   }
 
   update(content: string): void {
@@ -103,7 +151,8 @@ export class PreviewDom {
       const fromEnd = next.length - index;
       if (fromEnd <= tail) return { ...block, nodes: old[old.length - fromEnd]?.nodes ?? [] };
       const known = loose.findIndex(({ html }) => html === block.html);
-      const nodes = known >= 0 ? (loose.splice(known, 1)[0]?.nodes ?? []) : build(block.html);
+      const nodes =
+        known >= 0 ? (loose.splice(known, 1)[0]?.nodes ?? []) : build(block.html, this.#source);
       fresh.append(...nodes);
       return { ...block, nodes };
     });

@@ -38,9 +38,13 @@ describe('changes made right before the page is closed', () => {
     const gone = page.createNote({ title: 'Gone' });
     await page.flush();
     page.setContent(old.id, 'text and more');
-    page.removeNote(gone.id);
+    page.removeItem(gone.id);
     const fresh = page.createNote({ title: 'New' });
     const folder = page.createFolder('Folder');
+    const [file] = await page.addFiles([
+      { title: 'a.png', type: 'image/png', data: new ArrayBuffer(3) },
+    ]);
+    page.setTitle(file?.id ?? '', 'b.png');
     page.putSyncedText({ id: old.id, agreed: 'agreed', uploading: null });
     closeAbruptly(page);
 
@@ -49,6 +53,7 @@ describe('changes made right before the page is closed', () => {
     expect(next.notes.has(gone.id)).toBe(false);
     expect(next.notes.get(fresh.id)?.title).toBe('New');
     expect(next.folders.get(folder.id)?.name).toBe('Folder');
+    expect(next.files.get(file?.id ?? '')?.title).toBe('b.png');
     expect(await next.syncedText(old.id)).toMatchObject({ agreed: 'agreed' });
     expect(localStorage).toHaveLength(0);
 

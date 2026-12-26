@@ -30,6 +30,8 @@ const server = serve(
     fetch: createApp({ config, clientDir: path.relative(process.cwd(), clientDir) }).fetch,
     port: config.port,
     hostname: config.host,
+    // Google puts the IDs of all files that were picked into the address. Node's limit is 16 KB.
+    serverOptions: { maxHeaderSize: 64 * 1024 },
   },
   ({ port }) => {
     console.log(`NoteSync is running on ${config.publicUrl ?? `http://localhost:${port}`}`);

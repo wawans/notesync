@@ -8,7 +8,7 @@ const realDrive = {
   resolve: { alias },
   test: {
     name: 'real-drive',
-    include: ['tests/unit/sync.test.ts', 'tests/unit/sync-fuzz.test.ts'],
+    include: ['tests/unit/sync{,-files,-outside,-fuzz}.test.ts'],
     environment: 'node',
     setupFiles: ['fake-indexeddb/auto'],
     env: { TEST_DRIVE: 'real' },

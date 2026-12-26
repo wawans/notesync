@@ -1,9 +1,19 @@
-import { Check, Copy, ExternalLink, FileDown, FileUp, FolderUp, RefreshCw } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FileDown,
+  FileSearch,
+  FileUp,
+  FolderUp,
+  RefreshCw,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { disconnectDrive, exportAll, importFiles } from '@/app/actions.ts';
 import { closeDialog, openDialog } from '@/app/dialogs.ts';
 import { installApp, isInstalled, useCanInstall } from '@/app/install.ts';
 import { formatDate } from '@/app/notes.ts';
+import { connectDrive, pickFiles } from '@/app/outside.ts';
 import { copyText } from '@/app/platform.ts';
 import { setPreferences, type Theme, usePreferences } from '@/app/preferences.ts';
 import { navigate } from '@/app/route.ts';
@@ -91,7 +101,8 @@ function SetupHelp({ redirectUri }: { redirectUri: string }) {
           >
             Google Cloud console
           </a>
-          , enable the Google Drive API and create an OAuth client of the type “Web application”.
+          , enable the Google Drive API and the Google Picker API, and create an OAuth client of the
+          type “Web application”.
         </li>
         <li>
           Add this authorized redirect URI:
@@ -120,10 +131,10 @@ function DriveSection() {
       <div className="space-y-3">
         <p className="text-soft">
           Your notes are only in this browser. Connect Google Drive to keep them safe and to use
-          them on all your devices. They are saved as Markdown files in a folder called NoteSync,
-          and NoteSync can’t see any of your other files.
+          them on all your devices. They are saved as Markdown files in a folder called NoteSync. Of
+          your other files, NoteSync only sees what you open with it.
         </p>
-        <Button look="primary" onClick={() => void sync.connect()}>
+        <Button look="primary" onClick={() => void connectDrive()}>
           Connect Google Drive
         </Button>
       </div>
@@ -159,16 +170,16 @@ function DriveSection() {
 
       {issues.length > 0 && (
         <div className="rounded-md bg-red-wash px-3 py-2">
-          <p className="font-medium">Google Drive refused these notes:</p>
+          <p className="font-medium">Google Drive did not accept:</p>
           <ul className="mt-1 space-y-1 text-[0.8125rem]">
             {issues.map((issue) => (
-              <li key={issue.noteId}>
+              <li key={issue.itemId}>
                 <button
                   type="button"
                   className="text-pencil underline underline-offset-2"
                   onClick={() => {
                     closeDialog();
-                    navigate({ view: { type: 'all' }, noteId: issue.noteId });
+                    navigate({ view: { type: 'all' }, itemId: issue.itemId });
                   }}
                 >
                   {displayTitle(issue.title)}
@@ -184,7 +195,7 @@ function DriveSection() {
 
       <div className="flex flex-wrap gap-2">
         {isSignedOut ? (
-          <Button look="primary" onClick={() => void sync.connect()}>
+          <Button look="primary" onClick={() => void connectDrive()}>
             Sign in again
           </Button>
         ) : (
@@ -206,6 +217,20 @@ function DriveSection() {
         )}
         <Button onClick={() => void disconnectDrive()}>Disconnect…</Button>
       </div>
+
+      {!isSignedOut && (
+        <div className="space-y-2.5 pt-1.5">
+          <p className="text-soft">
+            Is there Markdown in other folders of your Drive? NoteSync can open the files you
+            choose. They stay where they are, and your changes are saved there. If you choose a
+            Google document, you get a Markdown copy of it.
+          </p>
+          <Button onClick={() => void pickFiles()}>
+            <FileSearch size={14} aria-hidden="true" />
+            Open files from Drive…
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -251,8 +276,9 @@ function FilesSection() {
   return (
     <div className="space-y-3">
       <p className="text-soft">
-        Import Markdown and text files, folders of them, or a zip archive. Exporting saves all notes
-        as Markdown files in their folders.
+        Bring in Markdown files, or a whole folder with everything in it, such as an Obsidian vault.
+        A zip archive of the folder works as well. Exporting saves all notes and files the same way,
+        for any other app.
       </p>
       <div className="flex flex-wrap gap-2">
         <input
@@ -260,7 +286,6 @@ function FilesSection() {
           type="file"
           multiple
           hidden
-          accept=".md,.markdown,.mdown,.mkd,.txt,.zip,text/markdown,text/plain,application/zip"
           onChange={(event) => take(event.target)}
         />
         <input
@@ -282,7 +307,7 @@ function FilesSection() {
         </Button>
         <Button onClick={() => void exportAll()}>
           <FileDown size={14} aria-hidden="true" />
-          Export all notes
+          Export everything
         </Button>
       </div>
     </div>

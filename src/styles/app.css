@@ -8,6 +8,7 @@
 @import '@fontsource/ibm-plex-mono/600.css';
 @import './prose.css';
 @import './editor.css';
+@import './embed.css';
 @import './note.css';
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
@@ -105,6 +106,8 @@
     isolation: isolate;
     /* Set where the keyboard covers the page (see followKeyboard). */
     height: var(--app-height, 100%);
+    /* Whatever sticks out could be scrolled to, and nobody would find the way back. */
+    overflow: clip;
   }
 
   :focus-visible {

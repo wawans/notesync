@@ -3,6 +3,7 @@ import { newId } from '@/library/ids.ts';
 import { Library } from '@/library/library.ts';
 import { SyncController, type SyncPhase } from '@/sync/controller.ts';
 import { SignedOutError } from '@/sync/drive.ts';
+import type { Opened } from '@/sync/engine.ts';
 import type { Session } from '@/sync/session.ts';
 import { FakeDrive } from '../support/fake-drive.ts';
 
@@ -14,7 +15,9 @@ let library: Library;
 let controller: SyncController;
 let session: () => Promise<Session>;
 let isSignedOut: boolean;
+let token: string;
 let conflicts: string[][];
+let opened: Opened[];
 
 /** Lets requests and database work finish, which don't depend on the clock. */
 async function settle(): Promise<void> {
@@ -44,17 +47,20 @@ beforeEach(async () => {
   drive = new FakeDrive();
   session = async () => CONNECTED;
   isSignedOut = false;
+  token = 'token';
   conflicts = [];
+  opened = [];
   library = await Library.open(`test-${newId()}`);
   controller = new SyncController({
     library,
     onConflicts: (titles) => conflicts.push(titles),
+    onOpened: (files) => opened.push(files),
     getSession: () => session(),
     fetcher: drive.fetch as typeof fetch,
     tokens: {
       get: async () => {
         if (isSignedOut) throw new SignedOutError('over');
-        return 'token';
+        return token;
       },
       invalidate: () => {},
     },
@@ -69,8 +75,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function start(): Promise<void> {
-  await controller.start();
+async function start(picked: Parameters<SyncController['start']>[0] = null): Promise<void> {
+  await controller.start(picked);
   await settle();
 }
 
@@ -160,6 +166,238 @@ describe('when to sync', () => {
     show('visible');
     await settle();
     expect(drive.requests.length).toBeGreaterThan(length);
+  });
+});
+
+describe('files', () => {
+  const data = (size: number) => new Uint8Array(size).fill(7).buffer;
+  const add = (size: number, title = 'Map.png') => {
+    const parent = drive.find('NoteSync').id;
+    return drive.add({ name: title, mimeType: 'image/png', content: new Uint8Array(size), parent });
+  };
+  const file = (title = 'Map.png') => {
+    const found = library.getSnapshot().files.find((each) => each.title === title);
+    if (!found) throw new Error(`There is no ${title}`);
+    return found;
+  };
+  /** How often something was downloaded that is not the folder. */
+  const downloads = () =>
+    drive.requests.filter(({ method, path }) => {
+      const id = /\/files\/(\w+)$/.exec(path)?.[1];
+      return method === 'GET' && id && drive.files.get(id)?.mimeType === 'image/png';
+    }).length;
+
+  it('are downloaded in the background', async () => {
+    await start();
+    add(10);
+    await controller.syncNow();
+    await settle();
+    expect(library.hasData(file())).toBe(true);
+    expect((await library.readData(file()))?.byteLength).toBe(10);
+    drive.requests.length = 0;
+    await pass(60 * SECOND);
+    expect(downloads()).toBe(0);
+  });
+
+  it('are only downloaded when needed if they are very large', async () => {
+    await start();
+    add(21 * 2 ** 20, 'Film.mp4');
+    add(10);
+    await controller.syncNow();
+    await settle();
+    expect(library.hasData(file())).toBe(true);
+    expect(library.hasData(file('Film.mp4'))).toBe(false);
+    const film = controller.loadFile(file('Film.mp4'));
+    await pass(SECOND);
+    expect((await film).byteLength).toBe(21 * 2 ** 20);
+    expect(library.hasData(file('Film.mp4'))).toBe(true);
+  });
+
+  it('are only downloaded once, even if they are in several places at the same time', async () => {
+    await start();
+    add(10);
+    add(10, 'Copy.png');
+    drive.requests.length = 0;
+    await controller.syncNow();
+    await Promise.all([1, 2, 3].map(() => controller.loadFile(file('Copy.png'))));
+    await settle();
+    expect(downloads()).toBe(1);
+    expect(library.hasData(file())).toBe(true);
+  });
+
+  it('that Drive refuses to hand out don’t keep the others waiting', async () => {
+    await start();
+    const { id } = add(10, 'Virus.png');
+    add(12);
+    drive.fault = ({ path }) => (path.endsWith(id) ? 403 : null);
+    await controller.syncNow();
+    await settle();
+    expect(phase()).toBe('idle');
+    expect(library.hasData(file())).toBe(true);
+    expect(library.hasData(file('Virus.png'))).toBe(false);
+    drive.requests.length = 0;
+    await pass(60 * SECOND);
+    expect(downloads()).toBe(0);
+    await expect(controller.loadFile(file('Virus.png'))).rejects.toThrow('Enable it');
+  });
+
+  it('go up one batch after the other, without a break', async () => {
+    await start();
+    // The time is up after the first few.
+    drive.onRequest = ({ path }) => {
+      if (path.startsWith('/upload/')) vi.setSystemTime(Date.now() + 30 * SECOND);
+    };
+    await library.addFiles(
+      Array.from({ length: 10 }, (_, i) => ({
+        title: `P${i}.png`,
+        type: 'image/png',
+        data: data(i + 1),
+      })),
+    );
+    await controller.syncNow();
+    expect(drive.paths().length).toBeLessThan(11);
+    await pass(SECOND);
+    expect(drive.paths()).toHaveLength(11);
+    expect(phase()).toBe('idle');
+  });
+});
+
+describe('earlier versions', () => {
+  const note = () => {
+    const found = library.getSnapshot().notes.find(({ title }) => title === 'Plan');
+    if (!found) throw new Error('There is no plan');
+    return found;
+  };
+
+  /** Two versions, an hour apart. */
+  async function write(): Promise<void> {
+    await start();
+    const { id } = library.createNote({ title: 'Plan', content: 'one' });
+    await controller.syncNow();
+    await pass(4 * SECOND);
+    vi.setSystemTime(Date.now() + 60 * 60 * SECOND);
+    library.setContent(id, 'two');
+    await controller.syncNow();
+  }
+
+  it('come from Drive', async () => {
+    await write();
+    const revisions = await controller.revisions(note());
+    expect(revisions.map(({ size, isKept }) => [size, isKept])).toEqual([
+      [3, true],
+      [3, false],
+    ]);
+    expect(await controller.readRevision(note(), revisions[0]?.id ?? '')).toBe('one');
+  });
+
+  it('are nothing to ask Drive about before a note was uploaded or without a connection', async () => {
+    session = async () => ({ ...CONNECTED, connected: false });
+    await start();
+    library.createNote({ title: 'Plan', content: 'one' });
+    expect(await controller.revisions(note())).toEqual([]);
+    expect(drive.requests).toEqual([]);
+  });
+
+  it('can’t be had while Drive is out of reach', async () => {
+    await write();
+    drive.fault = () => 'drop';
+    await expect(controller.revisions(note())).rejects.toThrow('out of reach');
+    drive.fault = () => null;
+    isSignedOut = true;
+    await controller.syncNow();
+    expect(phase()).toBe('signed-out');
+    await expect(controller.revisions(note())).rejects.toThrow('over');
+  });
+
+  it('are only asked for with a token that belongs to the right account', async () => {
+    await write();
+    token = 'renewed';
+    drive.validTokens.add('renewed');
+    drive.requests.length = 0;
+    expect(await controller.revisions(note())).toHaveLength(2);
+    expect(drive.requests[0]?.path).toBe('/drive/v3/about');
+
+    token = 'of someone else';
+    drive.validTokens.add('of someone else');
+    drive.account = { permissionId: 'account-2', emailAddress: 'grace@example.com' };
+    drive.requests.length = 0;
+    await expect(controller.revisions(note())).rejects.toThrow();
+    expect(phase()).toBe('other-account');
+    expect(drive.requests.map(({ path }) => path)).toEqual(['/drive/v3/about']);
+  });
+});
+
+describe('files that someone has picked in Drive', () => {
+  const pick = (folderId: string | null = null) => {
+    const { id } = drive.add({ name: 'README.md', content: 'read me' });
+    return { fileIds: [id], folderId };
+  };
+
+  it('are opened with the first sync, and only then', async () => {
+    await start(pick());
+    expect(phase()).toBe('idle');
+    expect(opened).toHaveLength(1);
+    const [note] = library.getSnapshot().notes;
+    expect(opened[0]?.ids).toEqual([note?.id]);
+    expect(note).toMatchObject({ title: 'README', content: 'read me' });
+    await pass(60 * SECOND);
+    await controller.syncNow();
+    expect(opened).toHaveLength(1);
+  });
+
+  it('wait for a connection', async () => {
+    const picked = pick();
+    let isOffline = true;
+    drive.fault = () => (isOffline ? 'drop' : null);
+    await start(picked);
+    expect(phase()).toBe('offline');
+    expect(opened).toEqual([]);
+    isOffline = false;
+    await pass(5 * SECOND);
+    expect(phase()).toBe('idle');
+    expect(opened).toHaveLength(1);
+  });
+
+  it('wait until the folder is there again', async () => {
+    library.createNote({ title: 'a', content: 'one' });
+    await start();
+    controller.stop();
+    drive.trash(drive.find('NoteSync').id);
+    await start(pick());
+    expect(phase()).toBe('root-missing');
+    expect(opened).toEqual([]);
+    await controller.recreateFolder();
+    expect(opened).toHaveLength(1);
+    expect(drive.paths()).toEqual(['NoteSync/', 'NoteSync/a.md', 'README.md']);
+  });
+
+  it('are not uploaded a second time when the folder has to be made again', async () => {
+    await start(pick());
+    library.createNote({ title: 'a', content: 'one' });
+    await controller.syncNow();
+    drive.trash(drive.find('NoteSync').id);
+    await controller.syncNow();
+    expect(phase()).toBe('root-missing');
+    await controller.recreateFolder();
+    expect(phase()).toBe('idle');
+    expect(drive.paths()).toEqual(['NoteSync/', 'NoteSync/a.md', 'README.md']);
+    const note = library.getSnapshot().notes.find(({ title }) => title === 'README');
+    library.setContent(note?.id ?? '', 'changed');
+    await controller.syncNow();
+    expect(drive.find('README.md').content).toBe('changed');
+  });
+
+  it('are forgotten when someone signs out instead', async () => {
+    drive.fault = () => 'drop';
+    await start(pick());
+    drive.fault = () => null;
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 204 }));
+    await controller.disconnect();
+    vi.unstubAllGlobals();
+    await pass(60 * SECOND);
+    expect(phase()).toBe('disconnected');
+    expect(opened).toEqual([]);
+    expect(library.notes.size).toBe(0);
   });
 });
 

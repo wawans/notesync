@@ -1,6 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 const FOLDER = 'application/vnd.google-apps.folder';
+const DOCUMENT = 'application/vnd.google-apps.document';
+
+/** Text for text files, bytes for everything else. */
+export type Content = string | Uint8Array<ArrayBuffer>;
 
 interface StoredFile {
   id: string;
@@ -13,15 +17,38 @@ interface StoredFile {
   explicitlyTrashed: boolean;
   trashedTime: string | null;
   version: number;
-  content: string | null;
+  content: Content | null;
   createdTime: string;
   modifiedTime: string;
   appProperties: Record<string, string>;
-  /** Every text it ever had, up to the current one. */
-  revisions: { id: string; content: string }[];
+  /** Everything that was ever in it, up to the current content. */
+  revisions: StoredRevision[];
 }
 
-const md5 = (text: string): string => createHash('md5').update(text).digest('hex');
+interface StoredRevision {
+  id: string;
+  content: Content;
+  modifiedTime: string;
+  keepForever: boolean;
+  /** Null for the person whose Drive it is. */
+  author: string | null;
+}
+
+/** A large file on its way to Drive. */
+interface Upload {
+  metadata: Record<string, unknown>;
+  size: number;
+  received: Buffer;
+  /** The answer after the last part. Drive repeats it when asked. */
+  file: StoredFile | null;
+}
+
+const md5 = (content: Content): string => createHash('md5').update(content).digest('hex');
+
+export const textOf = (content: Content | null): string => Buffer.from(content ?? '').toString();
+
+const asContent = (data: Buffer, type: string): Content =>
+  type.startsWith('text/') ? data.toString() : new Uint8Array(data);
 
 /**
  * What goes wrong with a request:
@@ -112,6 +139,12 @@ export class FakeDrive {
   readonly unlisted = new Set<string>();
   /** File IDs this app is not allowed to change. */
   readonly readOnly = new Set<string>();
+  /** File IDs this app knows nothing about, until someone picks them in Google's own window. */
+  readonly hidden = new Set<string>();
+  /** Large files that are on their way, by the ID in their address. */
+  readonly uploads = new Map<string, Upload>();
+  /** The revisions of a file that can be kept forever. */
+  mostKept = 200;
   /** How many requests later something shows up that Drive does not do at once. */
   lag: () => number = () => 0;
 
@@ -154,7 +187,7 @@ export class FakeDrive {
   }
 
   read(id: string): string {
-    return this.#file(id).content ?? '';
+    return textOf(this.#file(id).content);
   }
 
   #path(file: StoredFile): string {
@@ -168,14 +201,27 @@ export class FakeDrive {
     return file.explicitlyTrashed || (parent ? this.#isInTrash(parent) : false);
   }
 
-  write(file: string, content: string): void {
-    this.#write(this.#pick(file), { content, modifiedTime: this.#now() });
+  write(file: string, content: Content, author: string | null = null): void {
+    this.#write(this.#pick(file), { content, modifiedTime: this.#now() }, author);
+  }
+
+  /** What was in a file from the first version on. */
+  versions(id: string): string[] {
+    return this.#pick(id).revisions.map(({ content }) => textOf(content));
+  }
+
+  /** The same, but only what Drive keeps for good. */
+  keptVersions(id: string): string[] {
+    const kept = this.#pick(id).revisions.filter(({ keepForever }) => keepForever);
+    return kept.map(({ content }) => textOf(content));
   }
 
   /** What Drive does with earlier versions after 30 days. */
   forgetEarlier(file: string): void {
     const { revisions } = this.#pick(file);
-    revisions.splice(0, revisions.length - 1);
+    const [last] = revisions.splice(-1);
+    const kept = revisions.filter(({ keepForever }) => keepForever);
+    revisions.splice(0, revisions.length, ...kept, ...(last ? [last] : []));
   }
 
   rename(file: string, name: string): void {
@@ -246,22 +292,30 @@ export class FakeDrive {
     for (const { work } of arrived) work();
     await this.onRequest(request);
 
+    const body = Buffer.from(await new Response(init.body).arrayBuffer());
     const fault = this.fault(request);
     if (fault === 'drop') throw new TypeError('Failed to fetch');
-    const response = this.#respond(method, url, init, fault);
+    const response = this.#respond(method, url, new Headers(init.headers), body, fault);
     if (fault === 'lose') throw new TypeError('Failed to fetch');
     return response;
   };
 
-  #respond(method: string, url: URL, init: RequestInit, fault: Fault): Response {
+  #respond(method: string, url: URL, headers: Headers, body: Buffer, fault: Fault): Response {
     try {
-      const token = new Headers(init.headers).get('authorization')?.replace('Bearer ', '');
-      if (!token || !this.validTokens.has(token)) throw new HttpError(401, 'authError');
+      const token = headers.get('authorization')?.replace('Bearer ', '');
+      // The address of an upload is as good as a token.
+      const upload = url.searchParams.get('upload_id');
+      if (!upload && !this.validTokens.has(token ?? '')) throw new HttpError(401, 'authError');
       if (typeof fault === 'number') {
         throw new HttpError(fault, REFUSALS[fault].reason, REFUSALS[fault].message);
       }
-      const result = this.#route(method, url, init);
-      if (typeof result === 'string') return new Response(result);
+      const result = upload
+        ? this.#receive(this.uploads.get(upload), headers.get('content-range') ?? '', body)
+        : this.#route(method, url, headers, body);
+      if (result instanceof Response) return result;
+      if (typeof result === 'string' || result instanceof Uint8Array) {
+        return new Response(result as Content);
+      }
       const mask = url.searchParams.get('fields');
       return Response.json(mask ? pick(result, parseFields(mask)) : result);
     } catch (error) {
@@ -270,7 +324,7 @@ export class FakeDrive {
     }
   }
 
-  #route(method: string, url: URL, init: RequestInit): unknown {
+  #route(method: string, url: URL, headers: Headers, body: Buffer): unknown {
     const { searchParams: query } = url;
     const path = url.pathname.replace(/^(\/upload)?\/drive\/v3/, '');
     const isUpload = url.pathname.startsWith('/upload/');
@@ -285,42 +339,138 @@ export class FakeDrive {
       return { ids };
     }
     if (path === '/files' && method === 'GET') return this.#listFiles(query);
-    if (path === '/files' && method === 'POST') return this.#create(...this.#body(init, isUpload));
+    if (path === '/files' && method === 'POST') {
+      if (query.get('uploadType') === 'resumable') return this.#announce(url, headers, body);
+      const [metadata, content] = this.#body(headers, body, isUpload);
+      return this.#create(metadata, content);
+    }
 
-    const [, id, isEarlier, revisionId] =
-      /^\/files\/([\w-]+)(\/revisions(?:\/(\w+))?)?$/.exec(path) ?? [];
+    const [, id, isExport, isEarlier, revisionId] =
+      /^\/files\/([\w-]+)(?:(\/export)|(\/revisions(?:\/(\w+))?))?$/.exec(path) ?? [];
     if (!id) throw new HttpError(404, 'notFound');
+    if (this.hidden.has(id)) throw new HttpError(404, 'notFound');
     const file = this.#file(id);
-    if (isEarlier && method === 'GET') return this.#revision(file, revisionId);
-    if (method === 'GET') return query.get('alt') === 'media' ? file.content : this.#resource(file);
-    if (method === 'PATCH') return this.#update(file, query, ...this.#body(init, isUpload));
+    if (isEarlier) return this.#revision(method, file, revisionId, query, body);
+    if (isExport) {
+      // What the document says is kept as the Markdown that Google would make of it.
+      if (file.mimeType !== DOCUMENT) throw new HttpError(403, 'fileNotExportable');
+      return file.content ?? '';
+    }
+    if (method === 'GET' && query.get('alt') === 'media') {
+      if (file.mimeType === DOCUMENT) throw new HttpError(403, 'fileNotDownloadable');
+      return file.content;
+    }
+    if (method === 'GET') return this.#resource(file);
+    if (method === 'PATCH') {
+      return this.#update(file, query, ...this.#body(headers, body, isUpload));
+    }
     throw new HttpError(405, 'methodNotAllowed');
   }
 
-  #revision({ revisions }: StoredFile, id: string | undefined): unknown {
-    if (!id) {
-      return { revisions: revisions.map((each) => ({ ...each, md5Checksum: md5(each.content) })) };
-    }
+  #revision(
+    method: string,
+    file: StoredFile,
+    id: string | undefined,
+    query: URLSearchParams,
+    body: Buffer,
+  ): unknown {
+    const { revisions } = file;
+    const resource = ({ content, author, ...revision }: StoredRevision) => ({
+      ...revision,
+      size: String(Buffer.from(content).length),
+      md5Checksum: md5(content),
+      lastModifyingUser: { displayName: author ?? 'Ada Lovelace', me: author === null },
+    });
+    if (!id) return { revisions: revisions.map(resource) };
     const revision = revisions.find((each) => each.id === id);
     if (!revision) throw new HttpError(404, 'notFound');
-    return revision.content;
+    if (method === 'GET')
+      return query.get('alt') === 'media' ? revision.content : resource(revision);
+    if (this.readOnly.has(file.id)) throw new HttpError(403, 'insufficientFilePermissions');
+    if (method === 'DELETE') {
+      if (revisions.length === 1) throw new HttpError(400, 'cannotDeleteOnlyRevision');
+      revisions.splice(revisions.indexOf(revision), 1);
+      this.#touch(file, {});
+      return new Response(null, { status: 204 });
+    }
+    const { keepForever } = JSON.parse(body.toString()) as { keepForever: boolean };
+    const kept = revisions.filter((each) => each.keepForever && each !== revision);
+    if (keepForever && kept.length >= this.mostKept) {
+      throw new HttpError(403, 'keptRevisionsLimitExceeded');
+    }
+    revision.keepForever = keepForever;
+    this.#touch(file, {});
+    return resource(revision);
   }
 
-  #body(init: RequestInit, isUpload: boolean): [Record<string, unknown>, string | null] {
-    const body = String(init.body);
-    if (!isUpload) return [JSON.parse(body) as Record<string, unknown>, null];
-    const type = new Headers(init.headers).get('content-type') ?? '';
+  #body(
+    headers: Headers,
+    body: Buffer,
+    isUpload: boolean,
+  ): [Record<string, unknown>, Content | null, string?] {
+    if (!isUpload) return [JSON.parse(body.toString()) as Record<string, unknown>, null];
+    const type = headers.get('content-type') ?? '';
     const boundary = /^multipart\/related; boundary=(.+)$/.exec(type)?.[1];
     if (!boundary) throw new HttpError(400, 'badContent');
-    const parts = `\r\n${body}`.split(`\r\n--${boundary}`);
+    // One character per byte
+    const parts = `\r\n${body.toString('latin1')}`.split(`\r\n--${boundary}`);
     if (parts.length !== 4 || parts[3] !== '--\r\n') throw new HttpError(400, 'badContent');
-    const [metadata = '', content = ''] = parts
-      .slice(1, 3)
-      .map((part) => part.slice(part.indexOf('\r\n\r\n') + 4));
-    return [JSON.parse(metadata) as Record<string, unknown>, content];
+    const [metadata, content] = parts.slice(1, 3).map((part) => {
+      const start = part.indexOf('\r\n\r\n');
+      return {
+        type: /^content-type: ([^;\r]+)/im.exec(part.slice(0, start))?.[1] ?? '',
+        data: Buffer.from(part.slice(start + 4), 'latin1'),
+      };
+    });
+    if (!metadata || !content) throw new HttpError(400, 'badContent');
+    return [
+      JSON.parse(metadata.data.toString()) as Record<string, unknown>,
+      asContent(content.data, content.type),
+      content.type,
+    ];
   }
 
-  #create(metadata: Record<string, unknown>, content: string | null): unknown {
+  /** The beginning of an upload in parts. Drive does not check much before the end. */
+  #announce(url: URL, headers: Headers, body: Buffer): Response {
+    const id = randomBytes(12).toString('hex');
+    this.uploads.set(id, {
+      metadata: JSON.parse(body.toString()) as Record<string, unknown>,
+      size: Number(headers.get('x-upload-content-length')),
+      received: Buffer.alloc(0),
+      file: null,
+    });
+    const address = new URL(url);
+    address.searchParams.set('upload_id', id);
+    return new Response(null, { headers: { Location: address.href } });
+  }
+
+  #receive(upload: Upload | undefined, range: string, body: Buffer): unknown {
+    if (!upload) throw new HttpError(404, 'notFound');
+    const [, start, end, size] = /^bytes (?:(\d+)-(\d+)|\*)\/(\d+)$/.exec(range) ?? [];
+    if (Number(size) !== upload.size) throw new HttpError(400, 'badRequest');
+    const known = upload.received.length;
+    if (start !== undefined) {
+      const from = Number(start);
+      const isLast = from + body.length === upload.size;
+      if (Number(end) - from + 1 !== body.length) throw new HttpError(400, 'badRequest');
+      if (body.length % 2 ** 18 !== 0 && !isLast) throw new HttpError(400, 'badRequest');
+      if (from > known) throw new HttpError(503, 'backendError');
+      upload.received = Buffer.concat([upload.received, body.subarray(known - from)]);
+    }
+    const { length } = upload.received;
+    if (length < upload.size) {
+      const headers: HeadersInit = length > 0 ? { Range: `bytes=0-${length - 1}` } : {};
+      return new Response(null, { status: 308, headers });
+    }
+    if (!upload.file) {
+      const type = String(upload.metadata.mimeType);
+      const { id } = this.#create(upload.metadata, asContent(upload.received, type));
+      upload.file = this.#file(String(id));
+    }
+    return this.#resource(upload.file);
+  }
+
+  #create(metadata: Record<string, unknown>, content: Content | null): Record<string, unknown> {
     const id = String(metadata.id);
     if (this.files.has(id)) throw new HttpError(409, 'fileIdInUse');
     const parent = (metadata.parents as string[] | undefined)?.[0] ?? this.rootId;
@@ -343,7 +493,8 @@ export class FakeDrive {
     file: StoredFile,
     query: URLSearchParams,
     metadata: Record<string, unknown>,
-    content: string | null,
+    content: Content | null,
+    type?: string,
   ): unknown {
     if (this.readOnly.has(file.id)) throw new HttpError(403, 'insufficientFilePermissions');
     const target = query.get('addParents');
@@ -357,8 +508,13 @@ export class FakeDrive {
 
     const patch: Partial<StoredFile> = {};
     if (metadata.name !== undefined) patch.name = String(metadata.name);
+    // A new pin is an edit to Drive, but a new place is not.
+    const isEdit = content !== null || metadata.name !== undefined || metadata.appProperties;
     if (metadata.modifiedTime !== undefined) patch.modifiedTime = String(metadata.modifiedTime);
+    else if (isEdit) patch.modifiedTime = this.#now();
     if (content !== null) patch.content = content;
+    // The type is that of the last upload, unless it says nothing.
+    if (type?.startsWith('text/')) patch.mimeType = type;
     if (metadata.appProperties) {
       const properties = { ...file.appProperties };
       for (const [key, value] of Object.entries(metadata.appProperties)) {
@@ -374,11 +530,11 @@ export class FakeDrive {
 
   #listFiles(query: URLSearchParams): unknown {
     const q = query.get('q') ?? '';
-    const property = /appProperties has { key='(\w+)' and value='(\w+)' }/.exec(q);
+    const property = /appProperties has { key='([\w-]+)' and value='([\w-]+)' }/.exec(q);
     const parents = [...q.matchAll(/'([\w-]+)' in parents/g)].map((match) => match[1] ?? '');
     for (const id of parents) if (id !== this.rootId) this.#file(id);
     const matches = [...this.files.values()].filter((file) => {
-      if (this.unlisted.has(file.id)) return false;
+      if (this.unlisted.has(file.id) || this.hidden.has(file.id)) return false;
       if (q.includes('trashed = false') && file.trashed) return false;
       if (q.includes(`mimeType = '${FOLDER}'`) && file.mimeType !== FOLDER) return false;
       if (property && file.appProperties[property[1] as string] !== property[2]) return false;
@@ -398,7 +554,8 @@ export class FakeDrive {
     // A token from the future is as good as the latest one.
     const start = Math.min(Number(token), this.#readable);
     const end = Math.min(start + 7, this.#readable);
-    const changes = [...new Set(this.#changes.slice(start, end))].map((fileId) => {
+    const mentioned = this.#changes.slice(start, end).filter((id) => !this.hidden.has(id));
+    const changes = [...new Set(mentioned)].map((fileId) => {
       const file = this.files.get(fileId);
       return { fileId, removed: !file, file: file && this.#resource(file) };
     });
@@ -408,6 +565,8 @@ export class FakeDrive {
   }
 
   #resource(file: StoredFile): Record<string, unknown> {
+    // Documents of Google have no data of their own.
+    const content = file.mimeType === DOCUMENT ? null : file.content;
     return {
       kind: 'drive#file',
       id: file.id,
@@ -418,7 +577,9 @@ export class FakeDrive {
       explicitlyTrashed: file.explicitlyTrashed,
       trashedTime: file.trashedTime ?? undefined,
       version: String(file.version),
-      md5Checksum: file.content === null ? undefined : md5(file.content),
+      headRevisionId: content === null ? undefined : file.revisions.at(-1)?.id,
+      size: content === null ? undefined : String(Buffer.from(content).length),
+      md5Checksum: content === null ? undefined : md5(content),
       createdTime: file.createdTime,
       modifiedTime: file.modifiedTime,
       appProperties: Object.keys(file.appProperties).length > 0 ? file.appProperties : undefined,
@@ -464,10 +625,12 @@ export class FakeDrive {
   }
 
   /** New text gets a second version a moment later, without anyone doing anything. */
-  #write(file: StoredFile, patch: Partial<StoredFile>): void {
+  #write(file: StoredFile, patch: Partial<StoredFile>, author: string | null = null): void {
     this.#touch(file, patch);
-    if (file.content === null) return;
-    file.revisions.push({ id: randomBytes(12).toString('hex'), content: file.content });
+    const { content, modifiedTime } = file;
+    if (content === null) return;
+    const id = randomBytes(12).toString('hex');
+    file.revisions.push({ id, content, modifiedTime, keepForever: false, author });
     this.#later(() => this.files.has(file.id) && this.#touch(file, {}));
   }
 

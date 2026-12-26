@@ -34,6 +34,54 @@
   }
 }
 
+/* What an earlier version would bring back, and what would go away. */
+.change {
+  border-radius: 0.2em;
+  padding-block: 0.1em;
+  box-decoration-break: clone;
+}
+
+ins.change {
+  background: var(--wash-strong);
+  text-decoration: none;
+}
+
+del.change {
+  background: var(--red-wash);
+  color: var(--ink-soft);
+  text-decoration-color: var(--red);
+
+  + ins.change {
+    margin-inline-start: 0.15em;
+  }
+}
+
+.comparison {
+  font-family: var(--font-source);
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.comparison-gap {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+  color: var(--ink-faint);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+
+  &::before,
+  &::after {
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+    content: '';
+  }
+}
+
 /* On paper only the finished note remains, in black. */
 @media print {
   @page {

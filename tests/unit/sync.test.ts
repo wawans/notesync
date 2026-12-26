@@ -1,10 +1,11 @@
 import { describe, expect } from 'vitest';
-import { isNoteDirty, SEED_REV } from '../../src/library/types.ts';
+import { isItemDirty, SEED_REV } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
 import { RootMissingError } from '../../src/sync/engine.ts';
 import type { Device } from '../support/device.ts';
+import type { FakeDrive } from '../support/fake-drive.ts';
 import { googleDocsFile } from '../support/google-docs.ts';
-import { test } from '../support/sync-test.ts';
+import { isReal, test } from '../support/sync-test.ts';
 
 /** Puts one note on both devices. */
 async function share(
@@ -57,7 +58,7 @@ describe('uploading and downloading', () => {
     const { id } = phone.note('Plan');
     phone.library.setContent(id, 'v2');
     phone.library.setTitle(id, 'Final plan');
-    phone.library.moveNote(id, folder.id);
+    phone.library.move(id, folder.id);
     phone.library.setPinned(id, true);
     await phone.sync();
     await laptop.sync();
@@ -324,7 +325,7 @@ describe('edits in Google Docs', () => {
     expect(laptop.note('Plan').content).toBe(withWord(before));
     expect(phone.note('Plan').content).toBe(withWord(before));
     // Someone may still be typing in Docs, so the layout alone is no reason to write to Drive.
-    expect(isNoteDirty(laptop.note('Plan'))).toBe(false);
+    expect(isItemDirty(laptop.note('Plan'))).toBe(false);
     expect((await drive.find('Plan.md')).content).toBe(after);
 
     laptop.library.setContent(laptop.note('Plan').id, `${withWord(before)}\nMore`);
@@ -405,18 +406,105 @@ describe('edits in Google Docs', () => {
   });
 });
 
+describe('earlier versions', () => {
+  const HOUR = 60 * 60_000;
+  const long = 'All my thoughts. '.repeat(30);
+
+  /** A note that was last changed some hours ago. */
+  async function writeBefore(device: Device, hours: number, content: string) {
+    const known = device.live().find(({ title }) => title === 'Plan');
+    const updatedAt = Date.now() - hours * HOUR;
+    if (known) device.library.setContent(known.id, content, updatedAt);
+    else device.library.createNote({ title: 'Plan', content, updatedAt });
+    await device.sync();
+  }
+
+  test('Drive keeps what was there before a break', async ({ drive, laptop, phone }) => {
+    await writeBefore(laptop, 3, 'one');
+    await writeBefore(laptop, 2, 'one two');
+    await phone.sync();
+    // A break is a break, no matter which device goes on after it.
+    await writeBefore(phone, 0, 'one two three');
+    await writeBefore(phone, 0, 'one two three four');
+    expect(await drive.keptVersions('Plan.md')).toEqual(['one', 'one two']);
+    expect((await drive.find('Plan.md')).content).toBe('one two three four');
+    // The mark is no news for anybody.
+    await laptop.sync();
+    drive.requests.length = 0;
+    await laptop.sync();
+    await phone.sync();
+    expect([...new Set(drive.requests.map(({ path }) => path))]).toEqual(['/drive/v3/changes']);
+  });
+
+  test('Drive keeps what is mostly gone', async ({ drive, laptop }) => {
+    await writeBefore(laptop, 0, long);
+    await writeBefore(laptop, 0, `${long} More.`);
+    await writeBefore(laptop, 0, 'Oh no');
+    expect(await drive.keptVersions('Plan.md')).toEqual([`${long} More.`]);
+  });
+
+  test('knows when each of them was written, and what it says', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    await writeBefore(laptop, 2, 'one\r\ntwo');
+    await writeBefore(laptop, 1, 'one\ntwo\nthree');
+    await phone.sync();
+    const { synced, updatedAt } = phone.note('Plan');
+    const fileId = synced?.fileId ?? '';
+    const [first, second] = await phone.client.revisions(fileId);
+    expect(first).toMatchObject({ isKept: true, author: null, size: 8 });
+    expect(second).toMatchObject({ isKept: false, author: null, size: 13, at: updatedAt });
+    expect((updatedAt - (first?.at ?? 0)) / HOUR).toBeCloseTo(1, 2);
+    expect(await phone.client.downloadRevision(fileId, first?.id ?? '')).toBe('one\ntwo');
+    expect(await drive.versions(fileId)).toHaveLength(2);
+  });
+
+  test('syncs all the same when Drive refuses to keep something', async ({ drive, laptop }) => {
+    await writeBefore(laptop, 2, 'one');
+    const refusal = laptop.failWhen(({ path }) => path.includes('/revisions/'), 403, 'forbidden');
+    laptop.library.setContent(laptop.note('Plan').id, 'one two');
+    const report = await laptop.sync();
+    refusal.stop();
+    expect(report.issues).toEqual([]);
+    expect(laptop.engine.hasPendingChanges()).toBe(false);
+    expect((await drive.find('Plan.md')).content).toBe('one two');
+    expect(await drive.keptVersions('Plan.md')).toEqual([]);
+  });
+
+  // It would take minutes to fill the real one.
+  test.skipIf(isReal)('makes room when Drive has no more', async ({ drive, laptop }) => {
+    (drive as FakeDrive).mostKept = 3;
+    for (const hours of [100, 60, 59, 20, 10]) await writeBefore(laptop, hours, `${hours}`);
+    await writeBefore(laptop, 0, 'now');
+    // The first one always stays, and of two that are close to each other only one.
+    expect(await drive.keptVersions('Plan.md')).toEqual(['100', '20', '10']);
+  });
+
+  test('this device keeps what a sync has replaced', async ({ laptop, phone }) => {
+    await share({ laptop, phone }, 'Plan', 'one');
+    phone.library.setContent(phone.note('Plan').id, 'two');
+    await phone.sync();
+    await laptop.sync();
+    const { id, content } = laptop.note('Plan');
+    expect(content).toBe('two');
+    expect((await laptop.library.versions(id)).map((version) => version.content)).toEqual(['one']);
+  });
+});
+
 describe('deleting and restoring', () => {
   test('moves a note to the trash everywhere, and back', async ({ drive, laptop, phone }) => {
     await share({ laptop, phone });
     const { id } = laptop.note('Plan');
-    laptop.library.trashNote(id);
+    laptop.library.trash(id);
     await laptop.sync();
     expect((await drive.find('Plan.md')).explicitlyTrashed).toBe(true);
     await phone.sync();
     expect(phone.live()).toEqual([]);
     expect(phone.trash()).toHaveLength(1);
 
-    phone.library.restoreNote(phone.trash()[0]?.id ?? '');
+    phone.library.restore(phone.trash()[0]?.id ?? '');
     await phone.sync();
     await laptop.sync();
     expect(laptop.note('Plan').id).toBe(id);
@@ -425,7 +513,7 @@ describe('deleting and restoring', () => {
 
   test('an edit elsewhere beats a deletion', async ({ drive, laptop, phone }) => {
     await share({ laptop, phone }, 'Plan', 'v1');
-    laptop.library.trashNote(laptop.note('Plan').id);
+    laptop.library.trash(laptop.note('Plan').id);
     phone.library.setContent(phone.note('Plan').id, 'v2');
 
     await phone.sync();
@@ -436,7 +524,7 @@ describe('deleting and restoring', () => {
 
   test('an unsynced edit here beats a deletion elsewhere', async ({ laptop, phone }) => {
     await share({ laptop, phone }, 'Plan', 'v1');
-    laptop.library.trashNote(laptop.note('Plan').id);
+    laptop.library.trash(laptop.note('Plan').id);
     phone.library.setContent(phone.note('Plan').id, 'v2');
 
     await laptop.sync();
@@ -457,7 +545,7 @@ describe('deleting and restoring', () => {
     expect(laptop.live()).toEqual([]);
     expect(laptop.trash()).toHaveLength(1);
     // Restoring uploads it again.
-    laptop.library.restoreNote(laptop.trash()[0]?.id ?? '');
+    laptop.library.restore(laptop.trash()[0]?.id ?? '');
     await laptop.sync();
     expect(await drive.paths()).toContain('NoteSync/Plan.md');
   });
@@ -469,11 +557,11 @@ describe('deleting and restoring', () => {
   }) => {
     await share({ laptop, phone });
     const { id } = laptop.note('Plan');
-    laptop.library.trashNote(id);
+    laptop.library.trash(id);
     await laptop.sync();
     await drive.remove('Plan.md');
     await laptop.sync();
-    laptop.library.restoreNote(id);
+    laptop.library.restore(id);
     await laptop.sync();
     await laptop.sync();
     expect(laptop.live()).toHaveLength(1);
@@ -524,7 +612,7 @@ describe('deleting and restoring', () => {
     laptop.library.deleteFolder(folder.id);
     await laptop.sync();
 
-    expect(laptop.library.restoreNote(a.id)).toBe(false);
+    expect(laptop.library.restore(a.id)).toBe(false);
     await laptop.sync();
     await phone.sync();
     expect(await drive.paths()).toEqual(['NoteSync/', 'NoteSync/A.md']);
@@ -604,8 +692,8 @@ describe('deleting and restoring', () => {
   }) => {
     await share({ laptop, phone });
     const { id } = laptop.note('Plan');
-    laptop.library.trashNote(id);
-    laptop.library.purgeNote(id);
+    laptop.library.trash(id);
+    laptop.library.purge(id);
     expect(laptop.library.getSnapshot().notes).toEqual([]);
     await laptop.sync();
     expect(laptop.library.notes.size).toBe(0);
@@ -621,7 +709,7 @@ describe('deleting and restoring', () => {
     await share({ laptop, phone }, 'Plan', 'v1');
     phone.library.setContent(phone.note('Plan').id, 'v2');
     await phone.sync();
-    laptop.library.purgeNote(laptop.note('Plan').id);
+    laptop.library.purge(laptop.note('Plan').id);
     await laptop.sync();
     expect(laptop.outline()).toEqual(['Plan = v2']);
   });
@@ -664,12 +752,12 @@ describe('while Drive is still busy with the last change', () => {
   }) => {
     const folder = laptop.library.createFolder('Work');
     const note = laptop.library.createNote({ title: 'A', content: 'a', folderId: folder.id });
-    laptop.library.trashNote(note.id);
-    laptop.library.restoreNote(note.id);
+    laptop.library.trash(note.id);
+    laptop.library.restore(note.id);
     await laptop.sync();
-    laptop.library.trashNote(note.id);
+    laptop.library.trash(note.id);
     await laptop.sync();
-    laptop.library.restoreNote(note.id);
+    laptop.library.restore(note.id);
     // The device looks for news, finds none, and only then the folder disappears.
     let isArmed = true;
     drive.onRequest = async ({ method }) => {
@@ -694,7 +782,7 @@ describe('while Drive is still busy with the last change', () => {
     const a = laptop.library.createNote({ title: 'A', content: 'a', folderId: folder.id });
     laptop.library.createNote({ title: 'B', content: 'b', folderId: deep.id });
     await laptop.sync();
-    laptop.library.moveNote(a.id, null);
+    laptop.library.move(a.id, null);
     laptop.library.moveFolder(deep.id, null);
     let isArmed = true;
     drive.onRequest = async ({ method }) => {

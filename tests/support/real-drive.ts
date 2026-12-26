@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { refreshAccessToken } from '../../server/google.ts';
 import type { RootFolder } from '../../src/sync/drive.ts';
-import { type FakeDrive, type Fault, REFUSALS, refusal } from './fake-drive.ts';
+import { type Content, type FakeDrive, type Fault, REFUSALS, refusal } from './fake-drive.ts';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
+const DOCUMENT = 'application/vnd.google-apps.document';
 /** Longer than the change log was ever seen to take. */
 const PATIENCE = 30_000;
 /** Google counts the requests of all tests together. */
@@ -55,6 +56,7 @@ interface SeenFile {
   name: string;
   mimeType: string;
   parents?: string[];
+  modifiedTime: string;
   explicitlyTrashed: boolean;
   appProperties?: Record<string, string>;
   /** Folders and name, starting in the folder of the test. */
@@ -183,14 +185,37 @@ export class RealDrive {
     return entries;
   }
 
-  async write(file: string, content: string): Promise<void> {
-    const id = await this.#pick(file);
+  async write(file: string, content: Content): Promise<void> {
+    await this.#fill(await this.#pick(file), content);
+  }
+
+  async #fill(id: string, content: Content, type = 'text/markdown; charset=UTF-8') {
     const response = await send(`${UPLOAD_API}/files/${id}?uploadType=media&fields=id,version`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'text/markdown; charset=UTF-8' },
+      headers: typeof content === 'string' ? { 'Content-Type': type } : {},
       body: content,
     });
     this.#expect((await response.json()) as { id: string; version: string });
+  }
+
+  /** What was in a file from the first version on. */
+  async versions(id: string): Promise<string[]> {
+    const path = `${API}/files/${id}/revisions`;
+    const { revisions } = await ask<{ revisions: { id: string }[] }>(path);
+    const texts = revisions.map(async (version) =>
+      (await send(`${path}/${version.id}?alt=media`)).text(),
+    );
+    return Promise.all(texts);
+  }
+
+  /** The same, but only what Drive keeps for good. */
+  async keptVersions(file: string): Promise<string[]> {
+    const path = `${API}/files/${await this.#pick(file)}/revisions`;
+    const { revisions } = await ask<{ revisions: { id: string; keepForever?: boolean }[] }>(
+      `${path}?fields=revisions(id,keepForever)`,
+    );
+    const kept = revisions.filter(({ keepForever }) => keepForever);
+    return Promise.all(kept.map(async ({ id }) => (await send(`${path}/${id}?alt=media`)).text()));
   }
 
   /** Deletes earlier versions, as Drive does by itself after 30 days. */
@@ -223,7 +248,12 @@ export class RealDrive {
     this.#awaited.set(id, null);
   }
 
-  async add(file: { name: string; mimeType?: string; parent?: string }): Promise<{ id: string }> {
+  async add(file: {
+    name: string;
+    mimeType?: string;
+    parent?: string;
+    content?: Content;
+  }): Promise<{ id: string }> {
     const created = await ask<{ id: string; version: string }>(
       `${API}/files?fields=id,version`,
       'POST',
@@ -234,6 +264,9 @@ export class RealDrive {
       },
     );
     this.#expect(created);
+    // Google makes a document of Markdown.
+    const type = file.mimeType === DOCUMENT ? undefined : file.mimeType;
+    if (file.content !== undefined) await this.#fill(created.id, file.content, type);
     return created;
   }
 
@@ -259,7 +292,10 @@ export class RealDrive {
     }
 
     const response = await send(url, init);
-    if (response.ok && request.method !== 'GET') {
+    // The answer to the announcement of an upload in parts is empty.
+    const isAnnouncement = response.headers.has('Location');
+    const isAboutVersion = url.pathname.includes('/revisions');
+    if (response.ok && request.method !== 'GET' && !isAnnouncement && !isAboutVersion) {
       this.#expect((await response.clone().json()) as { id: string; version: string });
     }
     if (fault === 'lose') throw new TypeError('Failed to fetch');
@@ -303,7 +339,8 @@ export class RealDrive {
       const params = new URLSearchParams({
         q,
         pageSize: '1000',
-        fields: 'nextPageToken,files(id,name,mimeType,parents,explicitlyTrashed,appProperties)',
+        fields:
+          'nextPageToken,files(id,name,mimeType,parents,modifiedTime,explicitlyTrashed,appProperties)',
       });
       if (pageToken) params.set('pageToken', pageToken);
       const page: { files: SeenFile[]; nextPageToken?: string } = await ask(

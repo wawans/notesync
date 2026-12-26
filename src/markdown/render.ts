@@ -7,7 +7,9 @@ import MarkdownIt, {
   type Token,
 } from 'markdown-it';
 import footnote from 'markdown-it-footnote';
-import { splitFrontMatter, tagAt } from './meta.ts';
+import { isLocal, slugify, wikiAddress, wikiLinkAt, wikiLinkText } from './links.ts';
+import { tagAt } from './meta.ts';
+import { splitFrontMatter } from './source.ts';
 
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true });
 // Only complete addresses become links. Otherwise "README.md" would point to a site in Moldova.
@@ -35,6 +37,37 @@ md.renderer.rules.hashtag = (tokens, index) => {
   const tag = tokens[index]?.content ?? '';
   return `<a class="tag" href="${escapeHtml(tagHref(tag))}">#${escapeHtml(tag)}</a>`;
 };
+
+/* ------------------------------------------------------------ [[links]] */
+
+/** They become ordinary links and pictures, so that nothing else has to know about them. */
+function wikiLink(state: StateInline, silent: boolean): boolean {
+  const { src, pos } = state;
+  const link = /[![]/.test(src.charAt(pos)) ? wikiLinkAt(src, pos) : null;
+  if (!link || link.to > state.posMax || (state.linkLevel > 0 && !link.isEmbed)) return false;
+  if (!silent) {
+    const address = md.normalizeLink(wikiAddress(link));
+    const text = new state.Token('text', '', 0);
+    text.content = link.isEmbed ? (link.label ?? '') : wikiLinkText(link);
+    if (link.isEmbed) {
+      const image = state.push('image', 'img', 0);
+      image.attrs = [
+        ['src', address],
+        ['alt', ''],
+      ];
+      image.content = text.content;
+      image.children = [text];
+    } else {
+      state.push('link_open', 'a', 1).attrs = [['href', address]];
+      state.push('text', '', 0).content = text.content;
+      state.push('link_close', 'a', -1);
+    }
+  }
+  state.pos = link.to;
+  return true;
+}
+
+md.inline.ruler.before('link', 'wiki_link', wikiLink);
 
 /* ------------------------------------------------------------ checkboxes */
 
@@ -90,15 +123,6 @@ md.core.ruler.after('block', 'lone_dashes', loneDashes);
 const textOf = (tokens: Token[]): string =>
   tokens.map((token) => (token.children ? textOf(token.children) : token.content)).join('');
 
-/** The same scheme as GitHub, so that links to headings keep working elsewhere. */
-export function slugify(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
-    .replace(/\s/g, '-');
-}
-
 function headingIds(state: StateCore): void {
   const used = new Map<string, number>();
   state.tokens.forEach((token, index) => {
@@ -112,6 +136,89 @@ function headingIds(state: StateCore): void {
 }
 
 md.core.ruler.push('heading_ids', headingIds);
+
+/** "Some text ^name" gives a paragraph or an item a name, as in Obsidian. */
+const BLOCK_NAME = /(?:^|\s+)\^((?=.{3})[\p{L}\p{N}-]*\p{L}[\p{L}\p{N}-]*|\d{6})$/u;
+
+/** Such names are there for links and nothing to read. */
+function blockNames(state: StateCore): void {
+  for (const { type, children } of state.tokens) {
+    const last = type === 'inline' ? children?.at(-1) : undefined;
+    if (last?.type === 'text') last.content = last.content.replace(BLOCK_NAME, '');
+  }
+}
+
+md.core.ruler.push('block_names', blockNames);
+
+/** Whether a place in a text is in code that is only code because it is indented. */
+export function isCodeAt(content: string, position: number): boolean {
+  const { body, lines } = splitFrontMatter(content);
+  const line = content.slice(0, position).split('\n').length - 1 - lines;
+  return md.parse(body, {}).some(({ type, map }) => {
+    return type === 'code_block' && map !== null && map[0] <= line && line < map[1];
+  });
+}
+
+/** The text of every heading, as a link can name it. */
+export function headingsOf(content: string): string[] {
+  const tokens = md.parse(splitFrontMatter(content).body, {});
+  return tokens.flatMap(({ type }, i) => {
+    if (type !== 'heading_open') return [];
+    // A link can't contain these, and they are not needed to find the heading.
+    const text = textOf(tokens[i + 1]?.children ?? []).replace(/[[\]|#^]/g, '');
+    return text.trim() ? [text.trim()] : [];
+  });
+}
+
+export interface Section {
+  /** Counted from zero. `end` is the line behind it. */
+  line: number;
+  end: number;
+}
+
+/** Finds the part of a note that a link with "#Heading" or "#^name" leads to. */
+export function findSection(content: string, anchor: string): Section | null {
+  const { body, lines } = splitFrontMatter(content);
+  const tokens = md.parse(body, {});
+  const name = /#?\^([^#]+)$/.exec(anchor)?.[1]?.toLowerCase();
+  if (name) return findBlock(body, tokens, name, lines);
+
+  const headings = tokens.flatMap(({ type, tag, map }, i) => {
+    if (type !== 'heading_open' || !map) return [];
+    const slug = slugify(textOf(tokens[i + 1]?.children ?? []));
+    return [{ slug, id: tokens[i]?.attrGet('id'), level: Number(tag.slice(1)), line: map[0] }];
+  });
+  let found = -1;
+  // "Part#Chapter" is the chapter with this name in that part.
+  for (const part of anchor.split('#').map(slugify).filter(Boolean)) {
+    const isNext = ({ slug, id }: (typeof headings)[number], i: number) =>
+      i > found && (slug === part || id === part);
+    const next = headings.findIndex(isNext);
+    if (next >= 0) found = next;
+  }
+  const heading = headings[found];
+  if (!heading) return null;
+  const next = headings.find(({ level }, i) => i > found && level <= heading.level);
+  const end = next?.line ?? body.split('\n').length;
+  return { line: heading.line + lines, end: end + lines };
+}
+
+function findBlock(body: string, tokens: Token[], name: string, offset: number): Section | null {
+  const line = body.split('\n').findIndex((text) => {
+    return BLOCK_NAME.exec(text.trimEnd())?.[1]?.toLowerCase() === name;
+  });
+  if (line < 0) return null;
+  const isAlone = BLOCK_NAME.exec((body.split('\n')[line] ?? '').trim())?.index === 0;
+  let block: [number, number] | null = null;
+  for (const { map, type } of tokens) {
+    if (!map || type === 'inline') continue;
+    // On a line of its own it is the name of what stands above.
+    const isMatch = isAlone ? map[1] <= line : map[0] <= line && line < map[1];
+    if (isMatch && (!isAlone || !block || map[1] > block[1])) block = map;
+  }
+  const [start, end] = block ?? [line, line + 1];
+  return { line: start + offset, end: end + offset };
+}
 
 /* ------------------------------------------------------ tables and code */
 
@@ -217,14 +324,20 @@ const OWN_CLASS =
 const SANITIZE = {
   USE_PROFILES: { html: true },
   FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'dialog'],
-  FORBID_ATTR: ['style'],
+  // The last three load pictures as well. What they say is hardly ever missed.
+  FORBID_ATTR: ['style', 'srcset', 'poster', 'background'],
   SANITIZE_NAMED_PROPS: true,
   RETURN_DOM_FRAGMENT: true,
 } satisfies Config;
 
 const purify = DOMPurify(window);
 // The app has classes of its own, and a note should not be able to borrow them.
-purify.addHook('uponSanitizeAttribute', (_element, data) => {
+purify.addHook('uponSanitizeAttribute', (element, data) => {
+  if (data.attrName === 'src' && isLocal(data.attrValue)) {
+    // The browser would ask our own server for it.
+    data.keepAttr = false;
+    element.setAttribute('data-src', data.attrValue);
+  }
   if (data.attrName !== 'class') return;
   data.attrValue = data.attrValue
     .split(/\s+/)

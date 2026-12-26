@@ -21,6 +21,10 @@ class FakeGoogle {
   readonly drive = new FakeDrive();
   /** What a person does on Google's consent page. */
   consent: 'allow' | 'deny' = 'allow';
+  /** The files a person picks when Google shows what is in the Drive. */
+  picks: string[] = [];
+  /** The last page of Google that someone was sent to. */
+  visited = new URLSearchParams();
   /** False after the access was withdrawn in the Google account. */
   isGrantValid = true;
   /** Browsers without a connection. Playwright would answer their requests all the same. */
@@ -33,10 +37,11 @@ class FakeGoogle {
       return Response.json({ error: 'invalid_grant' }, { status: 400 });
     }
     this.isGrantValid = true;
+    const isOffline = this.visited.get('access_type') === 'offline';
     return Response.json({
       access_token: 'token',
       expires_in: 3599,
-      refresh_token: 'refresh-token',
+      ...(isOffline && { refresh_token: 'refresh-token' }),
       scope: DRIVE_SCOPE,
     });
   };
@@ -44,16 +49,20 @@ class FakeGoogle {
   /** Answers what the browser sends to Google. Nothing in these tests ever gets there. */
   async attach(context: BrowserContext): Promise<void> {
     // Redirects can't be intercepted, so the way to Google is cut short before it starts.
-    await context.route('**/api/auth/login', async (route) => {
+    await context.route(/\/api\/auth\/(login|pick)/, async (route) => {
       const url = new URL(route.request().url());
       const headers = { ...(await route.request().allHeaders()), host: url.host };
       url.hostname = '127.0.0.1';
       const response = await route.fetch({ url: url.href, headers, maxRedirects: 0 });
-      const consentPage = new URL(response.headers().location ?? '');
-      const back = new URL(consentPage.searchParams.get('redirect_uri') ?? '');
-      back.searchParams.set('state', consentPage.searchParams.get('state') ?? '');
+      this.visited = new URL(response.headers().location ?? '').searchParams;
+      const back = new URL(this.visited.get('redirect_uri') ?? '');
+      back.searchParams.set('state', this.visited.get('state') ?? '');
       if (this.consent === 'allow') back.searchParams.set('code', 'code');
       else back.searchParams.set('error', 'access_denied');
+      if (this.consent === 'allow' && this.visited.get('trigger_onepick') === 'true') {
+        back.searchParams.set('picked_file_ids', this.picks.join(','));
+        for (const id of this.picks) this.drive.hidden.delete(id);
+      }
       // Not another redirect, because WebKit doesn't take those from a test.
       await route.fulfill({
         headers: {
@@ -70,13 +79,15 @@ class FakeGoogle {
         const response = await this.drive.fetch(request.url(), {
           method: request.method(),
           headers: await request.allHeaders(),
-          body: request.postData() ?? undefined,
+          body: new Uint8Array(request.postDataBuffer() ?? []),
         });
         await route.fulfill({
           status: response.status,
           headers: {
+            'content-type': 'text/plain',
+            ...Object.fromEntries(response.headers),
             'access-control-allow-origin': '*',
-            'content-type': response.headers.get('content-type') ?? 'text/plain',
+            'access-control-expose-headers': 'location, range',
           },
           body: Buffer.from(await response.arrayBuffer()),
         });
@@ -114,7 +125,7 @@ export class Device {
   }
 
   get list(): Locator {
-    return this.page.locator('[data-note]');
+    return this.page.locator('[data-item]');
   }
 
   get sidebar(): Locator {
@@ -134,7 +145,7 @@ export class Device {
   }
 
   get preview(): Locator {
-    return this.page.locator('.prose:not(.cm-table-widget)');
+    return this.page.locator('.prose:not(.cm-table-widget, .embed-text)');
   }
 
   async view(name: 'Visual' | 'Markdown' | 'Split' | 'Preview'): Promise<void> {
@@ -160,9 +171,56 @@ export class Device {
     }, text);
   }
 
+  /** Pastes or drops files into the text. They are dropped where the pointer would be. */
+  async addFiles(
+    type: 'paste' | 'drop',
+    files: readonly { name: string; type: string; data: Uint8Array }[],
+    { target = this.text, text = '' }: { target?: Locator; text?: string } = {},
+  ): Promise<void> {
+    const encoded = files.map(({ data, ...rest }) => ({
+      ...rest,
+      data: Buffer.from(data).toString('base64'),
+    }));
+    await target.evaluate(
+      (element, [kind, list, plain]) => {
+        const transfer = new DataTransfer();
+        const fill = (data: DataTransfer | null) => {
+          for (const file of list) {
+            const bytes = Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0));
+            data?.items.add(new File([bytes], file.name, { type: file.type }));
+          }
+          if (plain) data?.setData('text/plain', plain);
+        };
+        const options = { bubbles: true, cancelable: true };
+        if (kind === 'paste') {
+          const event = new ClipboardEvent('paste', { clipboardData: transfer, ...options });
+          fill(event.clipboardData);
+          element.dispatchEvent(event);
+          return;
+        }
+        fill(transfer);
+        const { left, top } = element.getBoundingClientRect();
+        const at = { clientX: left + 5, clientY: top + 5, dataTransfer: transfer, ...options };
+        element.dispatchEvent(new DragEvent('dragover', at));
+        element.dispatchEvent(new DragEvent('drop', at));
+      },
+      [type, encoded, text] as const,
+    );
+  }
+
   async openNote(title: string): Promise<void> {
-    await this.list.filter({ hasText: title }).getByRole('link').click();
-    await expect(this.title).toHaveValue(title);
+    const named = this.page.getByText(title, { exact: true });
+    await this.list.filter({ has: named }).getByRole('link').click();
+    const heading = this.page.locator('.note-title:visible').first();
+    const read = (element: Element) =>
+      element instanceof HTMLTextAreaElement ? element.value : element.textContent;
+    await expect.poll(() => heading.evaluate(read)).toBe(title);
+  }
+
+  /** Changes the list to what one of the entries in the sidebar shows. */
+  async openView(name: 'All notes' | 'Files' | 'Elsewhere in Drive' | 'Trash'): Promise<void> {
+    await this.sidebar.getByRole('link', { name: new RegExp(`^${name}`) }).click();
+    await expect(this.page.getByRole('region', { name, exact: true })).toBeVisible();
   }
 
   /** The text of the open note, exactly as it is stored. */

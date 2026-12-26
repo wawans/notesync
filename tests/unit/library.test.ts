@@ -1,3 +1,4 @@
+import { openDB } from 'idb';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { newId } from '../../src/library/ids.ts';
 import { Library } from '../../src/library/library.ts';
@@ -157,7 +158,7 @@ describe('two tabs', () => {
     tab.setContent(id, 'changed');
     await tab.flush();
     await eventually(() => expect(other.notes.get(id)?.content).toBe('changed'));
-    other.removeNote(id);
+    other.removeItem(id);
     await other.flush();
     await eventually(() => expect(tab.notes.has(id)).toBe(false));
   });
@@ -215,7 +216,7 @@ describe('folders', () => {
     expect(tab.deleteFolder(a.id)).toEqual([inside.id]);
     expect(tab.getSnapshot().folders).toEqual([]);
     expect(tab.notes.get(outside.id)?.trashedAt).toBeNull();
-    expect(tab.restoreNote(inside.id)).toBe(false);
+    expect(tab.restore(inside.id)).toBe(false);
     expect(tab.notes.get(inside.id)).toMatchObject({ trashedAt: null, folderId: null });
   });
 });
@@ -226,4 +227,156 @@ test('blank notes can be discarded, others not', () => {
   expect(tab.discardIfBlank(blank.id)).toBe(true);
   expect(tab.discardIfBlank(titled.id)).toBe(false);
   expect([...tab.notes.keys()]).toEqual([titled.id]);
+});
+
+describe('files', () => {
+  const picture = (title: string, content = title, folderId: string | null = null) => ({
+    title,
+    type: 'image/png',
+    data: new TextEncoder().encode(content).buffer as ArrayBuffer,
+    folderId,
+  });
+  const add = async (library: Library, ...args: Parameters<typeof picture>) => {
+    const [file] = await library.addFiles([picture(...args)]);
+    if (!file) throw new Error('Nothing was added');
+    return file;
+  };
+  const textOf = (data: ArrayBuffer | null) => data && new TextDecoder().decode(data);
+  /** The data there is, whether anyone knows about it or not. */
+  const storedData = async () => {
+    const db = await openDB(name);
+    const keys = await db.getAllKeys('data');
+    db.close();
+    return keys;
+  };
+
+  test('are there in the next session, with what is in them', async () => {
+    const file = await add(tab, ' Cafe\u0301 1.png ', 'pixels');
+    expect(file).toMatchObject({ title: 'Café 1.png', size: 6, type: 'image/png' });
+    tab.close();
+    const later = await Library.open(name);
+    expect(later.files.get(file.id)).toEqual(file);
+    expect(later.hasData(file)).toBe(true);
+    expect(textOf(await later.readData(file))).toBe('pixels');
+  });
+
+  test('are added completely or not at all', async () => {
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await expect(add(tab, 'a.png')).rejects.toThrow('full');
+    put.mockRestore();
+    expect(tab.getSnapshot()).toMatchObject({ files: [], saveError: null });
+    expect((await Library.open(name)).files.size).toBe(0);
+  });
+
+  test('share their data, which goes when nobody needs it any more', async () => {
+    const one = await add(tab, 'one.png', 'same');
+    const two = await add(tab, 'two.png', 'same');
+    expect(await storedData()).toEqual([one.md5]);
+    tab.trash(one.id);
+    tab.purge(one.id);
+    await tab.flush();
+    expect(await storedData()).toEqual([one.md5]);
+    expect(tab.hasData(two)).toBe(true);
+    tab.removeItem(two.id);
+    await tab.flush();
+    expect(await storedData()).toEqual([]);
+    expect(tab.hasData(two)).toBe(false);
+  });
+
+  test('that were added in another tab at the same time keep their data', async () => {
+    const other = await Library.open(name);
+    const one = await add(tab, 'one.png', 'same');
+    await eventually(() => expect(other.files.has(one.id)).toBe(true));
+    const added = add(other, 'two.png', 'same');
+    tab.removeItem(one.id);
+    await tab.flush();
+    const two = await added;
+    expect(textOf(await other.readData(two))).toBe('same');
+    expect(await storedData()).toEqual([two.md5]);
+  });
+
+  test('let go of their old data when they change', async () => {
+    const file = await add(tab, 'one.png', 'old');
+    const next = await add(tab, 'two.png', 'new');
+    tab.putItem({ ...file, md5: next.md5 });
+    await tab.flush();
+    expect(await storedData()).toEqual([next.md5]);
+  });
+
+  test('can be known before their data is here', async () => {
+    const file = await add(tab, 'one.png', 'old');
+    const md5 = '0'.repeat(32);
+    tab.putItem({ ...file, md5 });
+    expect(tab.hasData({ ...file, md5 })).toBe(false);
+    expect(await tab.readData({ ...file, md5 })).toBeNull();
+    const other = await Library.open(name);
+    const listener = vi.fn();
+    other.subscribe(listener);
+
+    await tab.storeData(md5, new TextEncoder().encode('new').buffer as ArrayBuffer);
+    expect(tab.hasData({ ...file, md5 })).toBe(true);
+    await eventually(() => expect(other.hasData({ ...file, md5 })).toBe(true));
+    expect(listener).toHaveBeenCalled();
+
+    // By the time something arrives, the file can be gone.
+    await tab.storeData('1'.repeat(32), new ArrayBuffer(1));
+    expect(await storedData()).toEqual([md5]);
+  });
+
+  test('notice when the browser has lost their data', async () => {
+    const file = await add(tab, 'one.png');
+    const db = await openDB(name);
+    await db.clear('data');
+    db.close();
+    expect(tab.hasData(file)).toBe(true);
+    expect(await tab.readData(file)).toBeNull();
+    expect(tab.hasData(file)).toBe(false);
+  });
+
+  test('go to the trash with their folder and come back like notes', async () => {
+    const folder = tab.createFolder('Trip');
+    const file = await add(tab, 'one.png', 'x', folder.id);
+    const { id } = tab.createNote({ title: 'A', folderId: folder.id });
+    expect(tab.deleteFolder(folder.id).sort()).toEqual([file.id, id].sort());
+    expect(tab.files.get(file.id)?.trashedAt).not.toBeNull();
+    expect(tab.restore(file.id)).toBe(false);
+    expect(tab.files.get(file.id)).toMatchObject({ trashedAt: null, folderId: null });
+  });
+
+  test('are forgotten together with everything else', async () => {
+    const file = await add(tab, 'one.png');
+    const other = await Library.open(name);
+    await tab.clear();
+    expect(await storedData()).toEqual([]);
+    for (const library of [tab, other]) {
+      await eventually(() => expect(library.files.size).toBe(0));
+      expect(library.hasData(file)).toBe(false);
+    }
+  });
+});
+
+test('a library from before there were files is taken over', async () => {
+  const old = `library-${newId()}`;
+  const db = await openDB(old, 1, {
+    upgrade(upgraded) {
+      for (const store of ['notes', 'folders', 'texts']) {
+        upgraded.createObjectStore(store, { keyPath: 'id' });
+      }
+      upgraded.createObjectStore('meta');
+    },
+  });
+  const note = tab.createNote({ title: 'A', content: 'text' });
+  await db.put('notes', { id: note.id, seq: 1, row: note });
+  await db.put('meta', { rootId: 'x' }, 'drive');
+  db.close();
+
+  const library = await Library.open(old);
+  expect(library.notes.get(note.id)).toEqual(note);
+  expect(await library.getMeta('drive')).toEqual({ rootId: 'x' });
+  const [file] = await library.addFiles([
+    { title: 'a.png', type: 'image/png', data: new ArrayBuffer(3) },
+  ]);
+  expect(file && library.hasData(file)).toBe(true);
 });

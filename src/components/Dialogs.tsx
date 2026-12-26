@@ -1,15 +1,20 @@
-import { Folder as FolderIcon, FolderPlus } from 'lucide-react';
+import { Dialog } from '@base-ui/react/dialog';
+import { Download, FileSymlink, Folder as FolderIcon, FolderPlus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { moveNote } from '@/app/actions.ts';
+import { downloadItem, moveFolder, moveItem, renameFile } from '@/app/actions.ts';
 import { closeDialog, type DialogState, useDialog } from '@/app/dialogs.ts';
+import { openItem } from '@/app/links.ts';
+import { readyUrlOf, urlOf } from '@/app/media.ts';
 import { buildFolderTree, type FolderNode } from '@/app/notes.ts';
 import { hasFinePointer, keyLabel } from '@/app/platform.ts';
 import { getServices, useLibrary } from '@/app/services.ts';
-import { cleanTitle } from '@/library/names.ts';
-import type { Id } from '@/library/types.ts';
+import { describeFile } from '@/library/media.ts';
+import { cleanTitle, displayTitle, extensionOf } from '@/library/names.ts';
+import { type Id, isAttachment } from '@/library/types.ts';
 import { DriveQuestions } from './DriveQuestions.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
-import { Button, cx, Modal, Question } from './ui.tsx';
+import { Button, cx, iconButtonClass, Modal, Question } from './ui.tsx';
+import { VersionsDialog } from './VersionsDialog.tsx';
 
 /* --------------------------------------------------------------- confirm */
 
@@ -74,25 +79,25 @@ function MoveDialog({
   state,
 }: {
   isOpen: boolean;
-  state: Extract<DialogState, { type: 'move-note' | 'move-folder' }>;
+  state: Extract<DialogState, { type: 'move-item' | 'move-folder' }>;
 }) {
   const { library } = getServices();
-  const { notes, folders } = useLibrary();
+  const { notes, files, folders } = useLibrary();
   const [filter, setFilter] = useState('');
   const filterRef = useRef<HTMLInputElement>(null);
-  const isNote = state.type === 'move-note';
-  const current = isNote
-    ? library.notes.get(state.id)?.folderId
-    : library.folders.get(state.id)?.parentId;
+  const item = state.type === 'move-item' ? library.item(state.id) : undefined;
+  const isFolder = state.type === 'move-folder';
+  const kind = isFolder ? 'folder' : item && isAttachment(item) ? 'file' : 'note';
+  const current = isFolder ? library.folders.get(state.id)?.parentId : item?.folderId;
 
   const places = useMemo(() => {
     // A folder can't go into itself.
-    const hidden = isNote ? new Set<Id>() : library.folderTree(state.id);
+    const hidden = isFolder ? library.folderTree(state.id) : new Set<Id>();
     return [
       { id: null, name: 'No folder', path: 'No folder', depth: 0 },
-      ...flatten(buildFolderTree(folders, notes), 0, [], hidden),
+      ...flatten(buildFolderTree(folders, [...notes, ...files]), 0, [], hidden),
     ];
-  }, [folders, notes, isNote, state.id, library]);
+  }, [folders, notes, files, isFolder, state.id, library]);
 
   const wanted = cleanTitle(filter);
   const shown = places.filter(({ path }) => path.toLowerCase().includes(wanted.toLowerCase()));
@@ -100,8 +105,8 @@ function MoveDialog({
 
   const move = (folderId: Id | null) => {
     closeDialog();
-    if (isNote) moveNote(state.id, folderId);
-    else library.moveFolder(state.id, folderId);
+    if (isFolder) moveFolder(state.id, folderId);
+    else moveItem(state.id, folderId);
   };
   const first = shown[0];
 
@@ -109,7 +114,7 @@ function MoveDialog({
     <Modal
       isOpen={isOpen}
       onClose={closeDialog}
-      title={isNote ? 'Move the note to' : 'Move the folder to'}
+      title={`Move the ${kind} to`}
       className="max-w-sm"
       // On touch screens the keyboard would cover the folders.
       initialFocus={hasFinePointer() ? filterRef : undefined}
@@ -168,6 +173,114 @@ function MoveDialog({
   );
 }
 
+/* ----------------------------------------------------------------- files */
+
+function RenameDialog({ isOpen, id }: { isOpen: boolean; id: Id }) {
+  const title = getServices().library.item(id)?.title ?? '';
+  const ending = extensionOf(title);
+  const stem = ending ? title.slice(0, -ending.length - 1) : title;
+  const [name, setName] = useState(stem);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={closeDialog}
+      title="Rename the file"
+      className="max-w-sm"
+      initialFocus={fieldRef}
+    >
+      <form
+        className="px-5 pb-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          closeDialog();
+          const wanted = cleanTitle(name);
+          if (wanted) renameFile(id, wanted + (ending && title.slice(-ending.length - 1)));
+        }}
+      >
+        <span className="flex items-center gap-1.5">
+          <input
+            ref={fieldRef}
+            aria-label="Name"
+            value={name}
+            maxLength={200}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) => setName(event.target.value)}
+            className="h-9 min-w-0 grow rounded-md border border-line-strong bg-paper px-3 outline-none focus:border-pencil pointer-coarse:h-11 pointer-coarse:text-base"
+          />
+          {ending && <span className="text-soft">.{ending}</span>}
+        </span>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button onClick={closeDialog}>Cancel</Button>
+          <Button look="primary" type="submit" disabled={!cleanTitle(name)}>
+            Rename
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** A picture in a note, as large as the screen allows. */
+function PictureDialog({ isOpen, id }: { isOpen: boolean; id: Id }) {
+  const file = getServices().library.files.get(id);
+  const [url, setUrl] = useState(() => (file && readyUrlOf(file)) ?? '');
+  const [hasFailed, setHasFailed] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every picture gets its own dialog
+  useEffect(() => {
+    if (file && !url) urlOf(file).then(setUrl, () => setHasFailed(true));
+  }, []);
+  if (!file) return null;
+  const name = displayTitle(file.title);
+  return (
+    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && closeDialog()}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-30 bg-desk transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <Dialog.Popup className="fixed inset-0 z-30 flex flex-col text-ink outline-none transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0">
+          <header className="flex shrink-0 items-center gap-1 py-2 pr-2 pl-5 max-sm:pt-[max(0.5rem,env(safe-area-inset-top))]">
+            <Dialog.Title className="min-w-0 truncate font-medium">{name}</Dialog.Title>
+            <Dialog.Description className="ml-2 grow truncate text-[0.8125rem] text-soft max-sm:invisible">
+              {describeFile(file)}
+            </Dialog.Description>
+            <button
+              type="button"
+              aria-label="Go to the file"
+              title="Go to the file"
+              onClick={() => openItem(id)}
+              className={iconButtonClass()}
+            >
+              <FileSymlink size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Download"
+              title="Download"
+              onClick={() => downloadItem(file)}
+              className={iconButtonClass()}
+            >
+              <Download size={17} aria-hidden="true" />
+            </button>
+            <Dialog.Close aria-label="Close" title="Close" className={iconButtonClass()}>
+              <X size={17} aria-hidden="true" />
+            </Dialog.Close>
+          </header>
+          {/* The space around the picture is large, and an easy target for closing it. */}
+          <Dialog.Close
+            render={<div />}
+            nativeButton={false}
+            tabIndex={-1}
+            aria-hidden={!hasFailed}
+            className="flex min-h-0 grow items-center justify-center p-4 pt-0"
+          >
+            {url && <img src={url} alt="" className="max-h-full max-w-full object-contain" />}
+            {hasFailed && <p className="text-soft">The picture can’t be loaded right now.</p>}
+          </Dialog.Close>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 /* ------------------------------------------------------------- shortcuts */
 
 const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
@@ -190,6 +303,7 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
       ['Strikethrough', 'Mod-Shift-x'],
       ['Code', 'Mod-Shift-e'],
       ['Link', 'Mod-k'],
+      ['Link to a note', '[['],
       ['Heading 1 to 3', 'Mod-Alt-1'],
       ['Back to plain text', 'Mod-Alt-0'],
       ['Numbered list', 'Mod-Shift-7'],
@@ -266,8 +380,15 @@ export function Dialogs() {
     <>
       {shown?.type === 'settings' && <SettingsDialog isOpen={isOpen} />}
       {shown?.type === 'shortcuts' && <ShortcutsDialog isOpen={isOpen} />}
-      {(shown?.type === 'move-note' || shown?.type === 'move-folder') && (
+      {(shown?.type === 'move-item' || shown?.type === 'move-folder') && (
         <MoveDialog key={shown.id} isOpen={isOpen} state={shown} />
+      )}
+      {shown?.type === 'rename-file' && (
+        <RenameDialog key={shown.id} isOpen={isOpen} id={shown.id} />
+      )}
+      {shown?.type === 'picture' && <PictureDialog key={shown.id} isOpen={isOpen} id={shown.id} />}
+      {shown?.type === 'versions' && (
+        <VersionsDialog key={shown.id} isOpen={isOpen} id={shown.id} />
       )}
       {shown?.type === 'confirm' && (
         <ConfirmDialog key={shown.title} isOpen={isOpen} state={shown} />

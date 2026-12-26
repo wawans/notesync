@@ -9,7 +9,7 @@ test('takes over the one word that was typed, and nothing else', () => {
   );
 });
 
-test.each(['notation', 'languages', 'blocks', 'code-in-lists', 'spelling'])(
+test.each(['notation', 'languages', 'blocks', 'code-in-lists', 'spelling', 'links', 'pictures'])(
   'gets all %s back',
   (name) => {
     const before = googleDocsFile(`${name}.md`);
@@ -17,7 +17,7 @@ test.each(['notation', 'languages', 'blocks', 'code-in-lists', 'spelling'])(
   },
 );
 
-test.each(['notation', 'blocks', 'code-in-lists', 'spelling'])(
+test.each(['notation', 'blocks', 'code-in-lists', 'spelling', 'links', 'pictures'])(
   'changes nothing but the paragraph with a new word in %s',
   (name) => {
     const [before, after] = [googleDocsFile(`${name}.md`), googleDocsFile(`${name}.docs.md`)];
@@ -343,4 +343,36 @@ test.each([
   ['another dividing line', 'a\n\n---', 'a\n\n***'],
 ])('keeps the layout of another program: %s', (_what, before, after) => {
   expect(keepLayout(before, after)).toBe(after);
+});
+
+describe('links to other notes', () => {
+  // Docs takes every address without a scheme for one on the web.
+  const before = 'See [one](Plan.md) and [two](<Next year.md>).\n\nEnd';
+
+  test('stay links to other notes when the text around them changes', () => {
+    const after = 'See [one](http://Plan.md) and also [two](http://Next%20year.md).\n\nEnd';
+    expect(keepLayout(before, after)).toBe(before.replace('and', 'and also'));
+  });
+
+  test('are recognized where someone has moved or copied them', () => {
+    const after =
+      'See [one](http://Plan.md) and [two](http://Next%20year.md).\n\nEnd\n\nNew: [one](http://Plan.md)';
+    expect(keepLayout(before, after)).toBe(`${before}\n\nNew: [one](Plan.md)`);
+  });
+
+  test('are not made of what is really on the web', () => {
+    const added = '\n\nNew: [site](http://example.com) [other](http://Other.md)';
+    const after = `See [one](http://Plan.md) and [two](http://Next%20year.md).\n\nEnd${added}`;
+    expect(keepLayout(before, after)).toBe(before + added);
+    const both = '[web](http://plan.md) and [note](plan.md)';
+    expect(keepLayout(both, `${both.replace('(plan', '(http://plan')} new`)).toContain(
+      '[web](http://plan.md)',
+    );
+  });
+
+  test('in double brackets need no backslashes', () => {
+    const note = 'See [[Plan.md]] and [[Work/Plan#A part|this]]';
+    const after = 'See \\[\\[Plan.md\\]\\] and also \\[\\[Work/Plan\\#A part\\|this\\]\\]';
+    expect(keepLayout(note, after)).toBe(note.replace('and', 'and also'));
+  });
 });

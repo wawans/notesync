@@ -216,7 +216,9 @@ export function Modal({
         <Dialog.Backdrop className={backdropClass} />
         <Dialog.Popup className={cx(popupClass, className)} initialFocus={initialFocus}>
           <header className="flex shrink-0 items-center justify-between py-3 pr-3 pl-5">
-            <Dialog.Title className="text-[0.9375rem] font-semibold">{title}</Dialog.Title>
+            <Dialog.Title className="min-w-0 truncate text-[0.9375rem] font-semibold">
+              {title}
+            </Dialog.Title>
             <Dialog.Close aria-label="Close" className={iconButtonClass()}>
               <X size={17} aria-hidden="true" />
             </Dialog.Close>

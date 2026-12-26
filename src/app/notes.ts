@@ -1,8 +1,16 @@
-import { diskName, displayTitle, titleFromFileName } from '@/library/names.ts';
-import type { Folder, Id, Note } from '@/library/types.ts';
-import { noteMeta, plainText, splitFrontMatter, tagKey } from '@/markdown/meta.ts';
+import { displayTitle } from '@/library/names.ts';
+import {
+  type Folder,
+  type Id,
+  type Item,
+  isAttachment,
+  isOutside,
+  type Note,
+} from '@/library/types.ts';
+import { noteMeta, plainText, tagKey } from '@/markdown/meta.ts';
+import { splitFrontMatter } from '@/markdown/source.ts';
 import type { Sort } from './preferences.ts';
-import { decodePart, type View } from './route.ts';
+import type { View } from './route.ts';
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
@@ -11,13 +19,13 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 export interface FolderNode {
   folder: Folder;
   children: FolderNode[];
-  /** Notes directly inside, without the trash. */
+  /** Notes and files directly inside, without the trash. */
   count: number;
 }
 
-export function buildFolderTree(folders: readonly Folder[], notes: readonly Note[]): FolderNode[] {
+export function buildFolderTree(folders: readonly Folder[], items: readonly Item[]): FolderNode[] {
   const counts = new Map<Id, number>();
-  for (const { folderId, trashedAt } of notes) {
+  for (const { folderId, trashedAt } of items) {
     if (folderId !== null && trashedAt === null)
       counts.set(folderId, (counts.get(folderId) ?? 0) + 1);
   }
@@ -34,48 +42,6 @@ export function buildFolderTree(folders: readonly Folder[], notes: readonly Note
     (parent ? parent.children : roots).push(node);
   }
   return roots;
-}
-
-/** The names from the top level down, like "Work / Clients". Empty at the top level. */
-export function folderPath(folders: ReadonlyMap<Id, Folder>, id: Id | null): string[] {
-  const names: string[] = [];
-  const seen = new Set<Id>();
-  for (let at = id; at !== null && !seen.has(at); ) {
-    seen.add(at);
-    const folder = folders.get(at);
-    if (!folder || folder.deletedAt !== null) break;
-    names.unshift(folder.name);
-    at = folder.parentId;
-  }
-  return names;
-}
-
-/**
- * Follows a relative link such as "../Work/Plan.md" to a note. If nothing is at that place, a
- * note with that name is good enough as long as there is only one.
- */
-export function findByPath(
-  notes: ReadonlyMap<Id, Note>,
-  folders: ReadonlyMap<Id, Folder>,
-  from: Id | null,
-  path: string,
-): Note | null {
-  const decoded = decodePart(path.replace(/[?#].*$/, ''));
-  const parts = decoded.startsWith('/') ? [] : folderPath(folders, from);
-  for (const part of decoded.split('/')) {
-    if (part === '..') parts.pop();
-    else if (part && part !== '.') parts.push(part);
-  }
-  const key = (names: string[]) => names.map((name) => diskName(name).toLowerCase()).join('/');
-  const name = titleFromFileName(parts.pop() ?? '');
-  const wanted = key([...parts, name]);
-  const sameName = [...notes.values()].filter(
-    (note) => note.trashedAt === null && key([note.title]) === key([name]),
-  );
-  return (
-    sameName.find((note) => key([...folderPath(folders, note.folderId), note.title]) === wanted) ??
-    (sameName.length === 1 ? (sameName[0] ?? null) : null)
-  );
 }
 
 /* ------------------------------------------------------------------ tags */
@@ -110,40 +76,55 @@ export function hasTag(note: Note, tag: string): boolean {
 
 /* ----------------------------------------------------------------- lists */
 
-export function isInView(note: Note, view: View): boolean {
-  if (view.type === 'trash') return note.trashedAt !== null;
-  if (note.trashedAt !== null) return false;
+export function isInView(item: Item, view: View): boolean {
+  if (view.type === 'trash') return item.trashedAt !== null;
+  if (item.trashedAt !== null) return false;
   switch (view.type) {
-    case 'pinned':
-      return note.pinned;
     case 'folder':
-      return note.folderId === view.id;
+      return item.folderId === view.id;
+    case 'files':
+      return isAttachment(item);
+    case 'outside':
+      return isOutside(item);
+    case 'pinned':
+      return !isAttachment(item) && item.pinned;
     case 'tag':
-      return hasTag(note, view.tag);
+      return !isAttachment(item) && hasTag(item, view.tag);
     default:
-      return true;
+      return !isAttachment(item);
   }
 }
 
-const byDate = (a: Note, b: Note) => b.updatedAt - a.updatedAt;
+/** When something was edited or, if it came from elsewhere, when it was added. */
+export const latestDate = (item: Item): number =>
+  isAttachment(item) ? Math.max(item.createdAt, item.updatedAt) : item.updatedAt;
 
-const COMPARE: Record<Sort, (a: Note, b: Note) => number> = {
+const byDate = (a: Item, b: Item) => latestDate(b) - latestDate(a);
+
+const COMPARE: Record<Sort, (a: Item, b: Item) => number> = {
   updated: byDate,
   created: (a, b) => b.createdAt - a.createdAt,
   title: (a, b) => collator.compare(displayTitle(a.title), displayTitle(b.title)) || byDate(a, b),
 };
 
-export function listNotes(
-  notes: readonly Note[],
+/** What a view shows, in this order. Searching everywhere also finds files, by their name. */
+export function listItems(
+  items: readonly Item[],
   view: View,
   sort: Sort,
   query: Query | null = null,
-): Note[] {
-  const found = notes.filter((note) => isInView(note, view) && (!query || matches(note, query)));
+): Item[] {
+  const isEverywhere = view.type === 'all' && query !== null;
+  const found = items.filter((item) => {
+    const isShown = isEverywhere ? item.trashedAt === null : isInView(item, view);
+    return isShown && (!query || matches(item, query));
+  });
   if (view.type === 'trash') {
     return found.sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0));
   }
   return found.sort((a, b) => {
+    const kind = Number(isAttachment(a)) - Number(isAttachment(b));
+    if (kind !== 0) return kind;
     // A hit in the title is most likely what someone is looking for.
     if (query) return Number(inTitle(b, query)) - Number(inTitle(a, query)) || COMPARE[sort](a, b);
     return Number(b.pinned) - Number(a.pinned) || COMPARE[sort](a, b);
@@ -200,11 +181,11 @@ export function parseQuery(text: string): Query | null {
   };
 }
 
-const matches = (note: Note, { terms }: Query): boolean =>
-  terms.every((term) => term.test(note.title) || term.test(note.content));
+const matches = (item: Item, { terms }: Query): boolean =>
+  terms.every((term) => term.test(item.title) || (!isAttachment(item) && term.test(item.content)));
 
-const inTitle = (note: Note, { terms }: Query): boolean =>
-  terms.every((term) => term.test(note.title));
+const inTitle = ({ title }: Item, { terms }: Query): boolean =>
+  terms.every((term) => term.test(title));
 
 export interface Piece {
   text: string;
@@ -258,6 +239,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
 const day = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
+const longDay = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long' });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' });
 
@@ -275,3 +257,13 @@ export function formatDate(at: number, now = Date.now()): string {
 }
 
 export const formatFullDate = (at: number): string => full.format(at);
+export const formatTime = (at: number): string => time.format(at);
+
+/** For headings over what happened on a day. */
+export function formatDay(at: number, now = Date.now()): string {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  if (at >= midnight) return 'Today';
+  if (at >= midnight - DAY) return 'Yesterday';
+  const isThisYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+  return (isThisYear ? longDay : date).format(at);
+}

@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { App } from './App.tsx';
 import { createNote, purgeOldTrash } from './app/actions.ts';
 import { watchInstallPrompt } from './app/install.ts';
+import { pickFiles, receivePicked, showOpened } from './app/outside.ts';
 import { followKeyboard, loadFonts } from './app/platform.ts';
 import { applyTheme } from './app/preferences.ts';
 import { provideServices } from './app/services.ts';
@@ -15,28 +16,55 @@ import { Library } from './library/library.ts';
 import { SyncController } from './sync/controller.ts';
 import { placeBeforeSignIn } from './sync/session.ts';
 
-/** What the server says after someone comes back from Google. */
-const DRIVE_RESULTS: Record<string, { text: string; isError: boolean }> = {
-  connected: { text: 'Google Drive is connected.', isError: false },
-  denied: { text: 'Google Drive was not connected, because it was not allowed.', isError: true },
-  'no-access': {
-    text: 'Google left out the access to Drive. Try again, and tick the box for Google Drive on the last page.',
-    isError: true,
-  },
-  expired: { text: 'That sign-in is no longer valid. Please try again.', isError: true },
-  failed: {
-    text: 'The sign-in with Google failed. The log of the server says why.',
-    isError: true,
-  },
-};
+/** What can go wrong while someone is at Google. The server says so when they come back. */
+const DRIVE_ERRORS = new Map([
+  ['denied', 'Google Drive was not connected, because it was not allowed.'],
+  [
+    'no-access',
+    'Google left out the access to Drive. Try again, and tick the box for Google Drive on the last page.',
+  ],
+  ['expired', 'That sign-in is no longer valid. Please try again.'],
+  ['failed', 'The sign-in with Google failed. The log of the server says why.'],
+]);
 
-/** Reads "/?drive=connected" and "/?new", and takes them out of the address. */
-function readRequest(): URLSearchParams {
+function reportResult(result: string): void {
+  const error = DRIVE_ERRORS.get(result);
+  if (error) toast.error(error);
+  if (result === 'unpicked') toast('No files were chosen.');
+  if (result === 'no-files') {
+    toast('No files were chosen.', {
+      description:
+        'Did Google show no list of files? Then the Google Picker API has to be enabled for this copy of NoteSync. Its README says how.',
+      duration: 20_000,
+    });
+  }
+  if (result === 'connected') {
+    toast.success('Google Drive is connected.', {
+      description: 'Markdown files that are in it already can be opened where they are.',
+      action: { label: 'Choose files', onClick: () => void pickFiles() },
+      duration: 12_000,
+    });
+  }
+}
+
+interface StartRequest {
+  /** Someone wants to write a new note. */
+  isNew: boolean;
+  /** What has happened at Google, if someone comes from there. */
+  result: string;
+  /** The files they have picked in their Drive. */
+  fileIds: string[];
+}
+
+/** Reads "/?new" and "/?drive=picked#files=<id>,<id>", and takes them out of the address. */
+function readRequest(): StartRequest {
   const { pathname, search, hash } = window.location;
   const request = new URLSearchParams(search);
-  const place = request.has('drive') ? placeBeforeSignIn() : hash;
+  const result = request.get('drive') ?? '';
+  const files = result === 'picked' && new URLSearchParams(hash.slice(1)).get('files');
+  const place = result ? placeBeforeSignIn() : hash;
   if (search) window.history.replaceState(null, '', pathname + place);
-  return request;
+  return { isNew: request.has('new'), result, fileIds: files ? files.split(',') : [] };
 }
 
 function reportConflicts(titles: string[]): void {
@@ -93,7 +121,7 @@ async function start(): Promise<void> {
     return;
   }
 
-  const sync = new SyncController({ library, onConflicts: reportConflicts });
+  const sync = new SyncController({ library, onConflicts: reportConflicts, onOpened: showOpened });
   provideServices({ library, sync });
   purgeOldTrash();
   const welcome = await addWelcomeNote(library);
@@ -103,8 +131,8 @@ async function start(): Promise<void> {
   window.addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => document.hidden && save());
 
-  const request = readRequest();
-  if (request.has('new')) createNote({ type: 'all' });
+  const { isNew, result, fileIds } = readRequest();
+  if (isNew) createNote({ type: 'all' });
   else if (welcome && !window.location.hash && window.innerWidth >= 640) {
     window.history.replaceState(null, '', `#/note/${welcome.id}`);
   }
@@ -116,13 +144,11 @@ async function start(): Promise<void> {
       </CrashGuard>
     </StrictMode>,
   );
-  void sync.start();
+  void sync.start(fileIds.length > 0 ? receivePicked(fileIds) : null);
   offerUpdates();
   loadFonts();
-
-  const result = DRIVE_RESULTS[request.get('drive') ?? ''];
   // The toaster has to be on the page first.
-  if (result) setTimeout(() => (result.isError ? toast.error : toast.success)(result.text));
+  setTimeout(() => reportResult(result));
 }
 
 void start();

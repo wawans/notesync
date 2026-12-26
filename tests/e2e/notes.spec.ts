@@ -6,7 +6,7 @@ test('saves while typing, also for other tabs', async ({ app }) => {
   const other = await app.context.newPage();
   await other.goto(app.url);
   await app.write('Draft', 'First words');
-  await expect(other.locator('[data-note]').filter({ hasText: 'First words' })).toBeVisible();
+  await expect(other.locator('[data-item]').filter({ hasText: 'First words' })).toBeVisible();
   await other.close();
   await app.page.reload();
   await expect(app.title).toHaveValue('Draft');
@@ -151,27 +151,6 @@ test('has a trash with a way back', async ({ app }) => {
   await expect(app.page.getByText('The trash is empty.')).toBeVisible();
 });
 
-test('imports files and exports everything', async ({ app }) => {
-  await app.sidebar.getByRole('button', { name: 'Settings' }).click();
-  const chooser = app.page.waitForEvent('filechooser');
-  await app.page.getByRole('button', { name: 'Import files…' }).click();
-  await (await chooser).setFiles([
-    { name: 'One.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\r\ntext') },
-    { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('x') },
-  ]);
-  await expect(app.page.getByText('Imported 1 note, skipped 1 other file')).toBeVisible();
-  await expect(app.title).toHaveValue('One');
-
-  await app.sidebar.getByRole('button', { name: 'Settings' }).click();
-  const download = app.page.waitForEvent('download');
-  await app.page.getByRole('button', { name: 'Export all notes' }).click();
-  const file = await download;
-  expect(file.suggestedFilename()).toMatch(/^NoteSync[ _]\d{4}-\d{2}-\d{2}\.zip$/);
-  const archive = unzipSync(await readFile(await file.path()));
-  expect(Object.keys(archive).sort()).toEqual(['One.md', 'Welcome to NoteSync.md']);
-  expect(strFromU8(archive['One.md'] ?? new Uint8Array())).toBe('# One\n\ntext');
-});
-
 test('takes in files that are dropped on the window', async ({ app }) => {
   const files = await app.page.evaluateHandle(() => {
     const data = new DataTransfer();
@@ -179,11 +158,11 @@ test('takes in files that are dropped on the window', async ({ app }) => {
     data.items.add(new File(['plain'], 'Plain.txt', { type: 'text/plain' }));
     return data;
   });
-  await app.note.dispatchEvent('dragenter', { dataTransfer: files });
-  const target = app.page.getByText('Drop to import as notes');
-  await expect(target).toBeVisible();
-  await target.dispatchEvent('drop', { dataTransfer: files });
-  await expect(target).toHaveCount(0);
+  await app.sidebar.dispatchEvent('dragover', { dataTransfer: files });
+  const hint = app.page.getByText('Drop to import');
+  await expect(hint).toBeVisible();
+  await app.sidebar.dispatchEvent('drop', { dataTransfer: files });
+  await expect(hint).toHaveCount(0);
   await expect(app.page.getByText('Imported 2 notes')).toBeVisible();
   await expect(app.list.filter({ hasText: 'Plain' })).toBeVisible();
   await app.openNote('Dropped');
@@ -226,7 +205,7 @@ test('never leaves someone with an empty page, even when it breaks', async ({ ap
   await expect(app.page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
   await expect(app.page.getByText('No dates today')).toBeVisible();
   const download = app.page.waitForEvent('download');
-  await app.page.getByRole('button', { name: 'Export all notes' }).click();
+  await app.page.getByRole('button', { name: 'Export everything' }).click();
   const archive = unzipSync(await readFile(await (await download).path()));
   expect(strFromU8(archive['Safe.md'] ?? new Uint8Array())).toBe('text!');
 
@@ -243,6 +222,18 @@ test('remembers the theme before anything is drawn', async ({ app }) => {
   await app.page.route('**/assets/*.js', (route) => route.abort());
   await app.page.reload({ waitUntil: 'commit' });
   await expect(app.page.locator('html')).toHaveAttribute('data-theme', 'dark');
+});
+
+test('stays in place, however long the list is', async ({ app }) => {
+  await app.page.setViewportSize({ width: 1200, height: 420 });
+  for (let i = 1; i <= 6; i++) await app.write(`Note ${i}`, 'some text');
+  // Browsers scroll to whatever gets the focus, even where nobody can scroll back.
+  const tooMuch = () =>
+    app.page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+  expect(await tooMuch()).toBe(0);
+  await app.list.last().click({ button: 'right' });
+  await expect(app.page.getByRole('menuitem', { name: 'Move to trash' })).toBeVisible();
+  await expect(app.page.getByPlaceholder('Search all notes')).toBeInViewport();
 });
 
 test('shows only the note, and always a way back to the lists', async ({ app }) => {

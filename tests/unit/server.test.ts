@@ -46,10 +46,11 @@ const send = (url: string, jar: Record<string, string> = {}, init: RequestInit =
     },
   });
 
-async function startLogin() {
-  const response = await send('/api/auth/login');
+async function startLogin(url = '/api/auth/login', before: Record<string, string> = {}) {
+  const response = await send(url, before);
   const target = new URL(response.headers.get('location') ?? '');
-  return { response, target, jar: cookies(response), state: target.searchParams.get('state') };
+  const state = target.searchParams.get('state');
+  return { response, target, jar: cookies(response, before), state };
 }
 
 async function signIn() {
@@ -142,6 +143,74 @@ describe('signing in', () => {
   });
 });
 
+describe('picking files', () => {
+  const pick = (jar: Record<string, string>) =>
+    startLogin('/api/auth/pick?account=me%2Bnotes%40example.com', jar);
+
+  test('shows the files of the same account, without using up another refresh token', async () => {
+    const { target } = await pick((await signIn()).jar);
+    expect(target.origin + target.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(Object.fromEntries(target.searchParams)).toMatchObject({
+      client_id: 'client-id',
+      redirect_uri: `${ORIGIN}/api/auth/callback`,
+      response_type: 'code',
+      // Google does not show any files together with another scope.
+      scope: 'https://www.googleapis.com/auth/drive.file',
+      prompt: 'consent',
+      trigger_onepick: 'true',
+      allow_multiple: 'true',
+      access_type: 'online',
+      login_hint: 'me+notes@example.com',
+    });
+  });
+
+  test('hands what was picked to the app and leaves the session alone', async () => {
+    const before = (await signIn()).jar;
+    const { jar, state } = await pick(before);
+    answer({ access_token: 'at-2', expires_in: 3599, scope: DRIVE_SCOPE });
+    const response = await send(
+      `/api/auth/callback?state=${state}&picked_file_ids=1aB-c%2C2d_E&code=abc&scope=${DRIVE_SCOPE}`,
+      jar,
+    );
+    expect(response.headers.get('location')).toBe('/?drive=picked#files=1aB-c,2d_E');
+    expect(lastForm()).toMatchObject({ grant_type: 'authorization_code', code: 'abc' });
+    expect(cookies(response, jar)).toEqual(before);
+  });
+
+  test('signs in as well if there is no session', async () => {
+    const { target, jar, state } = await pick({});
+    expect(target.searchParams.get('access_type')).toBe('offline');
+    answer({ access_token: 'at', expires_in: 1, refresh_token: 'rt', scope: DRIVE_SCOPE });
+    const response = await send(
+      `/api/auth/callback?state=${state}&picked_file_ids=1a&code=abc`,
+      jar,
+    );
+    expect(response.headers.get('location')).toBe('/?drive=picked#files=1a');
+    expect(Object.keys(cookies(response, jar))).toEqual(['notesync_session']);
+  });
+
+  test.each([
+    ['the user turned back', 'error=access_denied', 'unpicked'],
+    ['the user picked nothing', 'code=abc', 'no-files'],
+    ['the list is empty', 'code=abc&picked_file_ids=', 'no-files'],
+    ['there is anything but IDs', 'code=abc&picked_file_ids=%3Cscript%3E', 'no-files'],
+    ['Google reports something else', 'error=server_error', 'failed'],
+  ])('tells the app when %s', async (_what, query, result) => {
+    const before = (await signIn()).jar;
+    const { jar, state } = await pick(before);
+    answer({ access_token: 'at-2', expires_in: 3599, scope: DRIVE_SCOPE });
+    const response = await send(`/api/auth/callback?state=${state}&${query}`, jar);
+    expect(response.headers.get('location')).toBe(`/?drive=${result}`);
+    expect(cookies(response, jar)).toEqual(before);
+  });
+
+  test('takes no files from a link that somebody else has made', async () => {
+    const { jar } = await signIn();
+    const response = await send('/api/auth/callback?state=pick-1&picked_file_ids=1a&code=a', jar);
+    expect(response.headers.get('location')).toBe('/?drive=expired');
+  });
+});
+
 describe('access tokens', () => {
   const post = (url: string, jar = {}, headers = {}) => send(url, jar, { method: 'POST', headers });
 
@@ -212,8 +281,8 @@ describe('without Google credentials', () => {
     });
   });
 
-  test('does not send anyone to Google', async () => {
-    const response = await plain.request('/api/auth/login');
+  test.each(['login', 'pick'])('does not send anyone to Google (%s)', async (way) => {
+    const response = await plain.request(`/api/auth/${way}`);
     expect(response.headers.get('location')).toBe('/?drive=failed');
   });
 });

@@ -1,10 +1,12 @@
 import { ArrowLeft, Ellipsis, PanelLeft, Pin, Printer, Trash2 } from 'lucide-react';
 import {
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useDeferredValue,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -12,16 +14,19 @@ import {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
+import { toast } from 'sonner';
 import {
   closeNote,
   createNote,
   deleteForever,
   leaveNote,
-  restoreNote,
+  restoreItem,
   takeFresh,
 } from '@/app/actions.ts';
 import { openDialog } from '@/app/dialogs.ts';
-import { folderPath, formatDate, formatFullDate } from '@/app/notes.ts';
+import { canReceive, insertFiles, receive } from '@/app/incoming.ts';
+import { correctLinks, onGoal, takeGoal } from '@/app/links.ts';
+import { formatDate, formatFullDate } from '@/app/notes.ts';
 import { keyLabel } from '@/app/platform.ts';
 import {
   getEditingMode,
@@ -32,11 +37,18 @@ import {
 import { currentRoute } from '@/app/route.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
 import type { EditorContext, NoteEditor } from '@/editor/editor.ts';
+import { settle } from '@/editor/settle.ts';
 import { cleanTitle, displayTitle, UNTITLED } from '@/library/names.ts';
-import { isNoteDirty, type Note } from '@/library/types.ts';
+import { folderPath, type Places } from '@/library/places.ts';
+import { type Id, isAttachment, isItemDirty, type Note } from '@/library/types.ts';
 import { textStats } from '@/markdown/meta.ts';
-import { noteEntries } from './NoteList.tsx';
-import { Editor, type LineScroller, Preview } from './NoteText.tsx';
+import { findSection } from '@/markdown/render.ts';
+import { DrivePlace } from './DrivePlace.tsx';
+import { deleteLabel, itemEntries } from './entries.ts';
+import { FileInput } from './FileInput.tsx';
+import { FilePane } from './FilePane.tsx';
+import { LinkedFrom, useLinksTo } from './LinkedFrom.tsx';
+import { Editor, type LineScroller, Preview, type PreviewHandle } from './NoteText.tsx';
 import { FormatBar, ModeSwitch } from './Toolbar.tsx';
 import { ActionMenu, Button, cx, IconButton } from './ui.tsx';
 
@@ -45,6 +57,7 @@ export interface PaneHandle {
   /** Returns false if there is nothing to search with, so that the browser can do it. */
   find(): boolean;
   togglePreview(): void;
+  print(): void;
 }
 
 /* ----------------------------------------------------------------- title */
@@ -59,7 +72,35 @@ function TitleField({
   onEnter: () => void;
 }) {
   const { library } = getServices();
-  const { title } = note;
+  const { id, title } = note;
+  const placesRef = useRef<Places | null>(null);
+
+  // Links follow the new title once it is complete, and not after every letter.
+  useEffect(() => {
+    const finish = () => {
+      const before = placesRef.current;
+      placesRef.current = null;
+      if (!before) return;
+      library.setTitle(id, cleanTitle(library.notes.get(id)?.title ?? ''));
+      const count = correctLinks(library, before);
+      if (count === 0) return;
+      const notes = count === 1 ? 'one note' : `${count} notes`;
+      toast(`Links to this note were updated in ${notes}.`);
+    };
+    const field = fieldRef.current;
+    const onHide = () => {
+      if (!document.hidden || !placesRef.current) return;
+      finish();
+      library.flushBeforeClosing();
+    };
+    field?.addEventListener('blur', finish);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      field?.removeEventListener('blur', finish);
+      document.removeEventListener('visibilitychange', onHide);
+      finish();
+    };
+  }, [id, library, fieldRef]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a longer title may need another line
   useLayoutEffect(() => {
@@ -94,12 +135,10 @@ function TitleField({
         placeholder={UNTITLED}
         value={title}
         maxLength={500}
-        onChange={(event) =>
-          library.setTitle(note.id, event.target.value.replace(/\s*\n\s*/g, ' '))
-        }
-        onBlur={() =>
-          library.setTitle(note.id, cleanTitle(library.notes.get(note.id)?.title ?? ''))
-        }
+        onChange={(event) => {
+          placesRef.current ??= library.places;
+          library.setTitle(id, event.target.value.replace(/\s*\n\s*/g, ' '));
+        }}
         onKeyDown={onKeyDown}
         className="note-title block w-full resize-none overflow-hidden bg-transparent outline-none"
       />
@@ -115,7 +154,7 @@ function Details({ note }: { note: Note }) {
       <button
         type="button"
         title="Move to another folder"
-        onClick={() => openDialog({ type: 'move-note', id: note.id })}
+        onClick={() => openDialog({ type: 'move-item', id: note.id })}
         className="-mx-1 rounded px-1 hover:bg-wash hover:text-ink"
       >
         <span aria-hidden="true" className="mr-1 font-mono text-mark">
@@ -131,6 +170,7 @@ function Details({ note }: { note: Note }) {
         {note.updatedAt - note.createdAt < 1000 ? 'Created' : 'Edited'}{' '}
         {formatDate(note.updatedAt).replace(/^(Just|Yesterday)/, (word) => word.toLowerCase())}
       </time>
+      <DrivePlace item={note} />
     </p>
   );
 }
@@ -152,7 +192,7 @@ function SaveState({ note }: { note: Note }) {
   const { phase } = useSync();
   if (saveError) return <SaveError />;
   const isConnected = phase === 'idle' || phase === 'syncing';
-  if (isConnected && !isNoteDirty(note)) return <span>Saved in Google Drive</span>;
+  if (isConnected && !isItemDirty(note)) return <span>Saved in Google Drive</span>;
   return <span>Saved on this device{isConnected && ', Drive is next'}</span>;
 }
 
@@ -171,22 +211,12 @@ function StatusBar({ note, content }: { note: Note; content: string }) {
 
 /* ---------------------------------------------------------------- scroll */
 
+/** How far down each note was read, for coming back to it. The editor remembers that by itself. */
+const readUntil = new Map<Id, number>();
+
 interface Side {
   scrollerRef: RefObject<HTMLElement | null>;
   linesRef: RefObject<LineScroller | null>;
-}
-
-/**
- * The editor only estimates the height of lines that it has not drawn yet. Every try gets closer,
- * because more of them are known.
- */
-function settle(scroll: () => void): void {
-  let tries = 6;
-  const step = () => {
-    scroll();
-    if (--tries > 0) requestAnimationFrame(step);
-  };
-  step();
 }
 
 function follow(leader: Side, follower: Side): void {
@@ -240,6 +270,9 @@ function useLinkedScrolling(isActive: boolean, left: Side, right: Side, content:
 /* ------------------------------------------------------------------ pane */
 
 const NO_CONTEXT: EditorContext = { formats: new Set(), inTable: false };
+
+/** For pictures that are still missing when someone wants to print. */
+const LONGEST_WAIT = 8_000;
 
 function Page({
   scrollerRef,
@@ -299,12 +332,15 @@ function OpenNote({
   const [context, setContext] = useState(NO_CONTEXT);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const editorRef = useRef<NoteEditor>(null);
-  const previewRef = useRef<LineScroller>(null);
+  const previewRef = useRef<PreviewHandle>(null);
   const editorPage = useRef<HTMLDivElement>(null);
   const previewPage = useRef<HTMLDivElement>(null);
+  const filesRef = useRef<HTMLInputElement>(null);
   /** Where the note was before the mode changed. */
   const lineRef = useRef<number | null>(null);
-  const content = useDeferredValue(note.content);
+  const links = useLinksTo(note.id);
+  const deferred = useDeferredValue(note);
+  const { content } = deferred.id === note.id ? deferred : note;
 
   useLinkedScrolling(
     mode === 'split',
@@ -315,12 +351,43 @@ function OpenNote({
 
   useEffect(() => {
     if (takeFresh(note.id)) titleRef.current?.focus();
-    previewPage.current?.scrollTo(0, 0);
     return () => {
       // React also runs this when it only checks the effect. Then the note is still open.
       setTimeout(() => {
-        if (currentRoute().noteId !== note.id) leaveNote(note.id);
+        if (currentRoute().itemId !== note.id) leaveNote(note.id);
       });
+    };
+  }, [note.id]);
+
+  /** Goes to the heading that a link has named. Returns false if there is none. */
+  const goToAnchor = useEffectEvent((): boolean => {
+    const anchor = takeGoal(note.id);
+    const section = anchor === null ? null : findSection(note.content, anchor);
+    if (!section) return false;
+    settle(() => {
+      if (isEditing) editorRef.current?.scrollToLine(section.line);
+      if (isPreviewing) previewRef.current?.scrollToLine(section.line);
+    });
+    return true;
+  });
+
+  useEffect(() => {
+    const page = previewPage.current;
+    if (!page) return;
+    const top = readUntil.get(note.id) ?? 0;
+    if (!goToAnchor()) {
+      settle(() => {
+        page.scrollTop = top;
+      });
+    }
+    const remember = () => {
+      if (page.clientHeight > 0) readUntil.set(note.id, page.scrollTop);
+    };
+    page.addEventListener('scroll', remember, { passive: true });
+    const stop = onGoal(() => goToAnchor());
+    return () => {
+      page.removeEventListener('scroll', remember);
+      stop();
     };
   }, [note.id]);
 
@@ -346,6 +413,48 @@ function OpenNote({
     });
   }, [mode]);
 
+  // The finished note goes on paper, no matter how it is shown on the screen.
+  const printing = useRef<{ tops: number[]; hasStarted: boolean } | null>(null);
+  const beginPrint = () => {
+    if (printing.current) return;
+    const tops = [editorPage, previewPage].map((page) => page.current?.scrollTop ?? 0);
+    printing.current = { tops, hasStarted: false };
+    flushSync(() => setIsPrinting(true));
+  };
+  const endPrint = () => {
+    const tops = printing.current?.tops;
+    printing.current = null;
+    if (!tops) return;
+    flushSync(() => setIsPrinting(false));
+    [editorPage, previewPage].forEach((page, i) => {
+      page.current?.scrollTo(0, tops[i] ?? 0);
+    });
+  };
+  const onBeforePrint = useEffectEvent(() => {
+    beginPrint();
+    if (printing.current) printing.current.hasStarted = true;
+  });
+  const onAfterPrint = useEffectEvent(endPrint);
+  useEffect(() => {
+    const before = () => onBeforePrint();
+    const after = () => onAfterPrint();
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => {
+      window.removeEventListener('beforeprint', before);
+      window.removeEventListener('afterprint', after);
+    };
+  }, []);
+
+  const print = async () => {
+    beginPrint();
+    const tooLong = new Promise((resolve) => setTimeout(resolve, LONGEST_WAIT));
+    await Promise.race([previewRef.current?.loadAll(), tooLong]);
+    window.print();
+    // Not every browser can print.
+    if (!printing.current?.hasStarted) endPrint();
+  };
+
   useImperativeHandle(handleRef, () => ({
     find() {
       if (!isEditing) return false;
@@ -355,35 +464,39 @@ function OpenNote({
     togglePreview() {
       if (!isTrashed) changeMode(isEditing ? 'preview' : getEditingMode());
     },
+    print: () => void print(),
   }));
 
-  // The finished note goes on paper, no matter how it is shown on the screen.
-  useEffect(() => {
-    const pages = [editorPage, previewPage];
-    let tops: number[] = [];
-    const prepare = () => {
-      tops = pages.map((page) => page.current?.scrollTop ?? 0);
-      flushSync(() => setIsPrinting(true));
-    };
-    const restore = () => {
-      flushSync(() => setIsPrinting(false));
-      pages.forEach((page, index) => {
-        page.current?.scrollTo(0, tops[index] ?? 0);
-      });
-    };
-    window.addEventListener('beforeprint', prepare);
-    window.addEventListener('afterprint', restore);
-    return () => {
-      window.removeEventListener('beforeprint', prepare);
-      window.removeEventListener('afterprint', restore);
-    };
-  }, []);
+  /** Files that were dropped beside the text go to the end of it. */
+  const onDrop = (event: DragEvent) => {
+    if (isTrashed || event.defaultPrevented) return;
+    const ready = receive(event.dataTransfer, note.id);
+    if (!ready) return;
+    event.preventDefault();
+    void editorRef.current?.insert(ready, true);
+  };
 
   const run: Parameters<typeof FormatBar>[0]['run'] = (command) => editorRef.current?.run(command);
-  const formatBar = isEditing && <FormatBar context={context} run={run} />;
+  const chooseFile = () => {
+    // That is where the focus returns to when the window for choosing a file is closed.
+    editorRef.current?.focus();
+    filesRef.current?.click();
+  };
+  const formatBar = isEditing && <FormatBar context={context} run={run} onAddFile={chooseFile} />;
+  const linkedFrom = links && !isTrashed && <LinkedFrom title="Linked from" notes={links} />;
 
   return (
-    <section aria-label="Note" className="@container flex h-full min-w-0 flex-col bg-paper">
+    <section
+      aria-label="Note"
+      data-drop={isTrashed ? undefined : 'note'}
+      onDragOver={(event) => !isTrashed && canReceive(event.dataTransfer) && event.preventDefault()}
+      onDrop={onDrop}
+      className="@container flex h-full min-w-0 flex-col bg-paper"
+    >
+      <FileInput
+        inputRef={filesRef}
+        onPick={(files) => void editorRef.current?.insert(insertFiles(files, note.id))}
+      />
       <header className="flex min-h-13 shrink-0 items-center gap-1 border-b border-line px-2 max-sm:pt-[env(safe-area-inset-top)] print:hidden">
         {isPhone ? (
           <IconButton label="Back to the list" icon={ArrowLeft} onClick={closeNote} />
@@ -398,9 +511,9 @@ function OpenNote({
         {isTrashed ? (
           <>
             <p className="grow pl-2 text-soft">This note is in the trash.</p>
-            <Button onClick={() => restoreNote(note.id)}>Restore</Button>
+            <Button onClick={() => restoreItem(note.id)}>Restore</Button>
             <IconButton
-              label="Delete forever"
+              label={deleteLabel(note)}
               icon={Trash2}
               onClick={() => void deleteForever(note.id)}
               className="hover:bg-red-wash! hover:text-red!"
@@ -420,11 +533,11 @@ function OpenNote({
             />
             <ActionMenu
               trigger={<IconButton label="More" icon={Ellipsis} />}
-              entries={noteEntries(note, {
+              entries={itemEntries(note, {
                 label: 'Print or save as PDF',
                 icon: Printer,
                 // Not before the menu is gone.
-                onSelect: () => setTimeout(() => window.print(), 200),
+                onSelect: () => setTimeout(() => void print(), 200),
               })}
             />
           </>
@@ -450,6 +563,7 @@ function OpenNote({
             onContext={setContext}
             onLeaveTop={() => titleRef.current?.focus()}
           />
+          {mode !== 'split' && linkedFrom}
         </Page>
         {mode === 'split' && <div className="w-px shrink-0 bg-line" />}
         <Page scrollerRef={previewPage} isHidden={!isPreviewing}>
@@ -459,12 +573,14 @@ function OpenNote({
           <Details note={note} />
           {isPreviewing && (
             <Preview
+              key={note.id}
               note={note}
               content={content}
               scrollerRef={previewPage}
               previewRef={previewRef}
             />
           )}
+          {linkedFrom}
         </Page>
       </div>
 
@@ -497,7 +613,7 @@ function NothingOpen({ isMissing, isPhone }: { isMissing: boolean; isPhone: bool
       aria-label="Note"
       className="flex h-full flex-col items-center justify-center gap-5 bg-paper p-6 text-soft"
     >
-      <p>{isMissing ? 'This note no longer exists.' : 'No note is open.'}</p>
+      <p>{isMissing ? 'This no longer exists.' : 'No note is open.'}</p>
       <div className="flex gap-2">
         {isPhone && <Button onClick={closeNote}>Back to the list</Button>}
         <Button look="primary" onClick={() => createNote()}>
@@ -517,16 +633,17 @@ function NothingOpen({ isMissing, isPhone }: { isMissing: boolean; isPhone: bool
 }
 
 export function NotePane({
-  noteId,
+  itemId,
   isPhone,
   handleRef,
 }: {
-  noteId: string | null;
+  itemId: string | null;
   isPhone: boolean;
   handleRef: RefObject<PaneHandle | null>;
 }) {
   useLibrary();
-  const note = noteId ? getServices().library.notes.get(noteId) : undefined;
-  if (!note || note.purged) return <NothingOpen isMissing={noteId !== null} isPhone={isPhone} />;
-  return <OpenNote note={note} isPhone={isPhone} handleRef={handleRef} />;
+  const item = itemId ? getServices().library.item(itemId) : undefined;
+  if (!item || item.purged) return <NothingOpen isMissing={itemId !== null} isPhone={isPhone} />;
+  if (isAttachment(item)) return <FilePane key={item.id} file={item} isPhone={isPhone} />;
+  return <OpenNote note={item} isPhone={isPhone} handleRef={handleRef} />;
 }

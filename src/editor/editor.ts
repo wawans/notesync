@@ -1,11 +1,7 @@
 import {
-  autocompletion,
-  type CompletionContext,
-  type CompletionResult,
-} from '@codemirror/autocomplete';
-import {
   defaultKeymap,
   history,
+  historyField,
   historyKeymap,
   indentLess,
   indentMore,
@@ -33,10 +29,10 @@ import {
 } from '@codemirror/view';
 import type { NodeType } from '@lezer/common';
 import { classHighlighter, tagHighlighter, tags } from '@lezer/highlight';
-import { languages } from '@/markdown/languages.ts';
-import { FENCE } from '@/markdown/meta.ts';
+import type { Surroundings } from '@/markdown/embeds.ts';
+import { refresh } from '@/markdown/embeds.ts';
 import { changesBetween } from './changes.ts';
-import { codeInPlace, enterInCode, indentCode, isInCode, outsideCode } from './code.ts';
+import { codeInPlace, enterInCode, indentCode, outsideCode } from './code.ts';
 import {
   type ActiveFormat,
   activeFormats,
@@ -45,25 +41,35 @@ import {
   toggleBlock,
   toggleInline,
 } from './format.ts';
+import { type Insertion, insertAt, markPlace, places, takePlace } from './insert.ts';
 import { noteLanguage } from './language.ts';
 import { links, type Target, targetAt } from './links.ts';
 import { enterInList, moveItems, toggleTasks } from './lists.ts';
 import { reveal, setFocused } from './reveal.ts';
+import { settle } from './settle.ts';
+import { type SuggestionSource, suggestions } from './suggest.ts';
+import { libraryChanged, surroundings } from './surroundings.ts';
 import { enterInTable, isInTable, nextCell, previousCell } from './table-commands.ts';
 import { markdownView, visualView } from './visual.ts';
 import { isInFirstRow } from './visual-keys.ts';
 
 export type EditorMode = 'visual' | 'markdown';
 
-export interface EditorEvents {
+export interface EditorEvents extends SuggestionSource {
   /** The text was changed by the user, not by `setText`. */
   onChange(text: string): void;
   onOpen(target: Target): void;
   onContext(context: EditorContext): void;
   /** The cursor wants to go further up than the first line. */
   onLeaveTop?(): void;
-  /** All known tags, for suggestions. */
-  tags(): string[];
+  /** What a note refers to. */
+  surroundingsOf(id: string): Surroundings;
+  /** Whether something that is dragged over the text can be dropped there. */
+  canReceive(data: DataTransfer): boolean;
+  /** Turns what was pasted or dropped into Markdown. Null leaves it to the editor. */
+  onReceive(data: DataTransfer): Promise<Insertion[]> | null;
+  /** Something is ready to be inserted, but by now the editor shows another note. */
+  onLate(id: string, insertions: Insertion[]): void;
 }
 
 /** What the cursor is in. */
@@ -171,32 +177,30 @@ const wrapSelection = EditorView.inputHandler.of((view, _from, _to, text) => {
   return true;
 });
 
-const suggestTags =
-  (events: EditorEvents) =>
-  (context: CompletionContext): CompletionResult | null => {
-    const word = context.matchBefore(/#[\p{L}\p{M}\p{N}_/-]*/u);
-    if (!word || isInCode(context.state)) return null;
-    const line = context.state.doc.lineAt(word.from);
-    const before = line.text.slice(0, word.from - line.from);
-    // At the start of a line a single number sign is more likely to become a heading.
-    if (before ? !/\s$/.test(before) : word.text === '#') return null;
-    const written = word.text.slice(1).toLowerCase();
-    const options = events
-      .tags()
-      .filter((tag) => tag.toLowerCase() !== written)
-      .map((tag) => ({ label: `#${tag}` }));
-    return { from: word.from, options, validFor: /^#[\p{L}\p{M}\p{N}_/-]*$/u };
-  };
-
-function suggestLanguages(context: CompletionContext): CompletionResult | null {
-  const word = context.matchBefore(/^.*(?:`{3,}|~{3,})[\w+#-]*/);
-  const fence = word && FENCE.exec(word.text);
-  if (!fence) return null;
-  const from = word.from + fence[0].length;
-  if (from === context.pos && !context.explicit) return null;
-  const options = languages.map(({ name }) => ({ label: name.toLowerCase() }));
-  return { from, options, validFor: /^[\w+#-]*$/ };
-}
+/** Files and the like, which the editor itself would insert as text or not at all. */
+const receive = (events: EditorEvents, insert: NoteEditor['insert']): Extension =>
+  EditorView.domEventHandlers({
+    paste({ clipboardData }, { state }) {
+      const ready = clipboardData && !state.readOnly && events.onReceive(clipboardData);
+      if (ready) insert(ready);
+      return Boolean(ready);
+    },
+    dragover(event) {
+      if (!event.dataTransfer || !events.canReceive(event.dataTransfer)) return false;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      return true;
+    },
+    drop({ dataTransfer, clientX: x, clientY: y }, view) {
+      const ready = dataTransfer && !view.state.readOnly && events.onReceive(dataTransfer);
+      if (!ready) return false;
+      const anchor = view.posAtCoords({ x, y }, false);
+      view.dispatch({ selection: { anchor }, userEvent: 'select.pointer' });
+      view.focus();
+      insert(ready);
+      return true;
+    },
+  });
 
 const isFinePointer = window.matchMedia?.('(pointer: fine)').matches ?? true;
 
@@ -228,12 +232,9 @@ function behaviour(events: EditorEvents): Extension {
       'replace all': 'Replace all',
       close: 'Close',
     }),
-    autocompletion({
-      override: [suggestTags(events), suggestLanguages],
-      selectOnOpen: false,
-      icons: false,
-    }),
+    suggestions(events),
     reveal,
+    places,
     links((target) => events.onOpen(target)),
     syntaxHighlighting(markdownClasses),
     syntaxHighlighting(codeClasses),
@@ -250,12 +251,18 @@ function behaviour(events: EditorEvents): Extension {
 /* ------------------------------------------------------------------ editor */
 
 interface Opened {
+  owner: NoteEditor;
   state: EditorState;
   scrollTop: number;
   line: number;
 }
 
 const MAX_REMEMBERED = 30;
+/** Of all editors, so that the next one goes on where the last one was closed. */
+const remembered = new Map<string, Opened>();
+
+/** What can be moved to another editor, besides the text and the cursor. */
+const FIELDS = { history: historyField };
 
 /** The text editor for notes. Every note keeps its own cursor, scroll position and undo history. */
 export class NoteEditor {
@@ -265,7 +272,6 @@ export class NoteEditor {
   readonly #events: EditorEvents;
   readonly #modeSlot = new Compartment();
   readonly #extensions: Extension;
-  readonly #remembered = new Map<string, Opened>();
   #mode: EditorMode;
   #id: string | null = null;
   #contextKey = '';
@@ -275,6 +281,7 @@ export class NoteEditor {
     this.#events = events;
     this.#mode = mode;
     this.#extensions = [
+      receive(events, this.insert),
       behaviour(events),
       EditorView.updateListener.of((update) => {
         const isOwn = update.transactions.some(
@@ -290,18 +297,21 @@ export class NoteEditor {
         }
       }),
     ];
-    this.view = new EditorView({ parent, state: this.#createState('') });
+    this.view = new EditorView({ parent, state: this.#createState(null, '') });
   }
 
   #viewOf(mode: EditorMode): Extension {
     return mode === 'visual' ? visualView : markdownView;
   }
 
-  #createState(doc: string): EditorState {
-    return EditorState.create({
-      doc,
-      extensions: [this.#modeSlot.of(this.#viewOf(this.#mode)), this.#extensions],
-    });
+  #createState(id: string | null, doc: string, former?: EditorState): EditorState {
+    const extensions = [
+      id === null ? [] : surroundings.of(this.#events.surroundingsOf(id)),
+      this.#modeSlot.of(this.#viewOf(this.#mode)),
+      this.#extensions,
+    ];
+    if (!former) return EditorState.create({ doc, extensions });
+    return EditorState.fromJSON(former.toJSON(FIELDS), { extensions }, FIELDS);
   }
 
   #reportContext(): void {
@@ -318,8 +328,9 @@ export class NoteEditor {
     if (id !== this.#id) {
       this.#remember();
       this.#id = id;
-      const opened = this.#remembered.get(id);
-      this.view.setState(opened?.state ?? this.#createState(text));
+      const opened = remembered.get(id);
+      const isOwn = opened?.owner === this;
+      this.view.setState(isOwn ? opened.state : this.#createState(id, text, opened?.state));
       this.view.dispatch({
         effects: [
           this.#modeSlot.reconfigure(this.#viewOf(this.#mode)),
@@ -327,7 +338,11 @@ export class NoteEditor {
         ],
       });
       this.#scroller.scrollTop = opened?.scrollTop ?? 0;
-      if (opened && opened.line > 0) this.scrollToLine(opened.line);
+      if (opened && opened.line > 0) {
+        settle(() => {
+          if (this.#id === id) this.scrollToLine(opened.line);
+        });
+      }
       this.#contextKey = '';
       this.#reportContext();
     }
@@ -336,15 +351,15 @@ export class NoteEditor {
 
   #remember(): void {
     if (this.#id === null) return;
-    const { view } = this;
-    this.#remembered.delete(this.#id);
-    this.#remembered.set(this.#id, {
-      state: view.state,
+    remembered.delete(this.#id);
+    remembered.set(this.#id, {
+      owner: this,
+      state: this.view.state,
       scrollTop: this.#scroller.scrollTop,
       line: this.topLine,
     });
-    const oldest = this.#remembered.keys().next().value;
-    if (this.#remembered.size > MAX_REMEMBERED && oldest) this.#remembered.delete(oldest);
+    const oldest = remembered.keys().next().value;
+    if (remembered.size > MAX_REMEMBERED && oldest) remembered.delete(oldest);
   }
 
   /** Takes over a change from outside. The cursor stays where it is and undo ignores it. */
@@ -363,10 +378,36 @@ export class NoteEditor {
     this.view.dispatch({ effects: this.#modeSlot.reconfigure(this.#viewOf(mode)) });
   }
 
+  /** Looks again at everything the note refers to. */
+  refresh(): void {
+    const { state, contentDOM } = this.view;
+    refresh(contentDOM, state.facet(surroundings));
+    this.view.dispatch({ effects: libraryChanged.of(null) });
+  }
+
   run(command: Command): void {
     command(this.view);
     this.view.focus();
   }
+
+  /** Takes the place of what is selected as soon as it is ready, or goes to the end of the note. */
+  readonly insert = async (ready: Promise<Insertion[]>, isAtEnd = false): Promise<void> => {
+    const { view } = this;
+    const id = this.#id;
+    if (!isAtEnd && !view.state.selection.main.empty) {
+      view.dispatch(view.state.replaceSelection(''), { userEvent: 'delete' });
+    }
+    const { state } = view;
+    const place = markPlace(view, isAtEnd ? state.doc.length : state.selection.main.head);
+    // Whoever has promised it also says what went wrong.
+    const insertions = await ready.catch(() => []);
+    if (this.#id !== id) {
+      if (id !== null && insertions.length > 0) this.#events.onLate(id, insertions);
+      return;
+    }
+    const pos = takePlace(view, place);
+    if (pos !== null && insertions.length > 0) view.dispatch(insertAt(view.state, pos, insertions));
+  };
 
   find(): void {
     openSearchPanel(this.view);
@@ -413,6 +454,8 @@ export class NoteEditor {
   }
 
   destroy(): void {
+    this.#remember();
+    this.#id = null;
     this.view.destroy();
   }
 }

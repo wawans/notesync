@@ -232,6 +232,11 @@
     color: inherit;
   }
 
+  .cm-link.missing {
+    color: var(--ink-faint);
+    text-decoration-style: dashed;
+  }
+
   .cm-footnote {
     color: var(--pencil);
     font-size: 0.75em;
@@ -311,7 +316,7 @@
     vertical-align: middle;
   }
 
-  .cm-image img {
+  .cm-embed img {
     display: inline-block;
     max-width: 100%;
     max-height: 32rem;
@@ -319,13 +324,9 @@
     vertical-align: bottom;
   }
 
-  .cm-image-missing {
-    display: inline-block;
-    border: 1px dashed var(--line-strong);
-    border-radius: 0.25rem;
-    padding: 0.3em 0.7em;
-    color: var(--ink-faint);
-    font-size: 0.875rem;
+  /* The editor keeps spaces and line breaks. In HTML they mean nothing. */
+  .embed-text {
+    white-space: normal;
   }
 
   .cm-table-widget {

@@ -33,10 +33,9 @@ export function describeSync(status: SyncStatus): { text: string; needsAction: b
     }
     case 'idle': {
       if (issues.length) {
-        return {
-          text: issues.length === 1 ? '1 note not synced' : `${issues.length} notes not synced`,
-          needsAction: true,
-        };
+        const kind = issues.every(({ isNote }) => isNote) ? 'note' : 'file';
+        const count = issues.length === 1 ? `1 ${kind}` : `${issues.length} ${kind}s`;
+        return { text: `${count} not synced`, needsAction: true };
       }
       if (!lastSyncedAt) return { text: 'Synced', needsAction: false };
       const when = formatDate(lastSyncedAt);

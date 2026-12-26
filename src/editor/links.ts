@@ -2,6 +2,7 @@ import { syntaxTree } from '@codemirror/language';
 import { type EditorState, StateField, type Text } from '@codemirror/state';
 import { EditorView, showTooltip, type Tooltip } from '@codemirror/view';
 import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common';
+import { decodeAddress, wikiAddress, wikiLinkAt } from '@/markdown/links.ts';
 import { revealField } from './reveal.ts';
 
 export type Target = { from: number; to: number } & ({ href: string } | { tag: string });
@@ -50,7 +51,7 @@ export function plainAddress(state: EditorState, node: SyntaxNodeRef): string | 
   return clean(state.sliceDoc(node.from, node.to));
 }
 
-/** The link or tag at a position. */
+/** The link, picture or tag at a position. */
 export function targetAt(state: EditorState, pos: number): Target | null {
   for (const side of [-1, 1] as const) {
     let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
@@ -58,8 +59,12 @@ export function targetAt(state: EditorState, pos: number): Target | null {
       const { from, to } = node;
       if (node.name === 'Hashtag') return { from, to, tag: state.sliceDoc(from + 1, to) };
       let href: string | null = null;
-      if (node.name === 'Link') href = addressOf(state, node);
+      if (node.name === 'Link' || node.name === 'Image') href = addressOf(state, node);
       else if (node.name === 'URL') href = plainAddress(state, node);
+      else if (node.name === 'WikiLink' || node.name === 'WikiEmbed') {
+        const link = wikiLinkAt(state.sliceDoc(from, to), 0);
+        href = link && wikiAddress(link);
+      }
       if (href) return { from, to, href };
     }
   }
@@ -84,14 +89,9 @@ function tooltipFor(state: EditorState, open: OpenTarget): Tooltip | null {
       dom.className = 'cm-link-tip';
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent =
-        'tag' in target
-          ? `Notes with #${target.tag}`
-          : shorten(target.href.replace(/^https?:\/\//, ''));
-      button.setAttribute(
-        'aria-label',
-        'tag' in target ? button.textContent : `Open ${target.href}`,
-      );
+      const name = 'tag' in target ? `Notes with #${target.tag}` : decodeAddress(target.href);
+      button.textContent = shorten(name.replace(/^(?:https?:\/\/|\.\/)/, ''));
+      button.setAttribute('aria-label', 'tag' in target ? name : `Open ${name}`);
       button.addEventListener('mousedown', (event) => event.preventDefault());
       button.addEventListener('click', () => open(target));
       dom.append(button);

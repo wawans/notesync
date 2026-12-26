@@ -33,10 +33,17 @@ export async function endSession(): Promise<void> {
 
 const PLACE_KEY = 'notesync:place-before-sign-in';
 
-/** Leaves the app for Google's consent page. The server brings the user back. */
-export function startSignIn(): void {
+/** Leaves the app for a page of Google. The server brings the user back. */
+function leaveFor(path: string): void {
   window.sessionStorage.setItem(PLACE_KEY, window.location.hash);
-  window.location.assign('/api/auth/login');
+  window.location.assign(path);
+}
+
+export const startSignIn = (): void => leaveFor('/api/auth/login');
+
+/** Google shows what is in the Drive, and comes back with the files that the user has picked. */
+export function startPicking(email: string | null): void {
+  leaveFor(`/api/auth/pick${email ? `?account=${encodeURIComponent(email)}` : ''}`);
 }
 
 /** The end of the address, with the note that was open. It doesn't make the trip to Google. */

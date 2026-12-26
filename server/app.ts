@@ -9,6 +9,7 @@ import {
   DRIVE_SCOPE,
   exchangeCode,
   GrantRejected,
+  pickerUrl,
   refreshAccessToken,
 } from './google.ts';
 import { Sealer } from './seal.ts';
@@ -18,7 +19,10 @@ const STATE_COOKIE = 'notesync_oauth_state';
 const COOKIE_PATH = '/api/auth';
 /** Browsers cap cookie lifetime at 400 days. Every token refresh renews it. */
 const SESSION_MAX_AGE = 400 * 24 * 60 * 60;
-const STATE_MAX_AGE = 10 * 60;
+/** Finding the right files can take a while. */
+const STATE_MAX_AGE = 60 * 60;
+/** How the state begins if the user was sent to Google to pick files. */
+const PICK = 'pick-';
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
@@ -38,7 +42,18 @@ const CONTENT_SECURITY_POLICY = [
 ].join('; ');
 
 /** What the callback tells the app, as /?drive=<result>. */
-type ConnectResult = 'connected' | 'denied' | 'no-access' | 'expired' | 'failed';
+type ConnectResult =
+  | 'connected'
+  /** Followed by #files=<id>,<id> */
+  | 'picked'
+  /** The user has turned back. */
+  | 'unpicked'
+  /** Google has asked, but there were no files in its answer. */
+  | 'no-files'
+  | 'denied'
+  | 'no-access'
+  | 'expired'
+  | 'failed';
 
 export interface AppOptions {
   config: ServerConfig;
@@ -111,28 +126,44 @@ export function createApp({
     }),
   );
 
+  /** Remembers what to expect when the user comes back from Google. */
+  function newState(c: Context, sealer: Sealer, prefix = ''): string {
+    const state = prefix + randomBytes(24).toString('base64url');
+    writeCookie(c, STATE_COOKIE, sealer.seal(state), STATE_MAX_AGE);
+    return state;
+  }
+
   app.get('/api/auth/login', (c) => {
     if (!google || !sealer) return c.redirect('/?drive=failed');
-    const state = randomBytes(24).toString('base64url');
-    writeCookie(c, STATE_COOKIE, sealer.seal(state), STATE_MAX_AGE);
-    return c.redirect(authorizationUrl(google, redirectUri(c), state));
+    return c.redirect(authorizationUrl(google, redirectUri(c), newState(c, sealer)));
+  });
+
+  /** Lets the user pick files in their Drive that NoteSync did not create. */
+  app.get('/api/auth/pick', (c) => {
+    if (!google || !sealer) return c.redirect('/?drive=failed');
+    const who = { account: c.req.query('account'), hasSession: readRefreshToken(c) !== null };
+    return c.redirect(pickerUrl(google, redirectUri(c), newState(c, sealer, PICK), who));
   });
 
   app.get('/api/auth/callback', async (c) => {
-    const finish = (result: ConnectResult) => {
+    const finish = (result: ConnectResult, fileIds: readonly string[] = []) => {
       clearCookie(c, STATE_COOKIE);
-      return c.redirect(`/?drive=${result}`);
+      // Behind a "#", the list can be as long as it wants to. No server gets to see that part.
+      const files = fileIds.length > 0 ? `#files=${fileIds.join(',')}` : '';
+      return c.redirect(`/?drive=${result}${files}`);
     };
     if (!google || !sealer) return finish('failed');
 
     const stateCookie = getCookie(c, STATE_COOKIE);
     const expectedState = stateCookie ? sealer.open(stateCookie) : null;
     if (!expectedState || c.req.query('state') !== expectedState) return finish('expired');
+    const isPick = expectedState.startsWith(PICK);
 
     const error = c.req.query('error');
+    if (error === 'access_denied') return finish(isPick ? 'unpicked' : 'denied');
     if (error) {
-      if (error !== 'access_denied') log(`Google sign-in returned an error: ${error}`);
-      return finish(error === 'access_denied' ? 'denied' : 'failed');
+      log(`Google sign-in returned an error: ${error}`);
+      return finish('failed');
     }
     const code = c.req.query('code');
     if (!code) return finish('failed');
@@ -140,9 +171,14 @@ export function createApp({
     try {
       const tokens = await exchangeCode(fetcher, google, code, redirectUri(c));
       if (!tokens.scopes.includes(DRIVE_SCOPE)) return finish('no-access');
-      if (!tokens.refreshToken) throw new Error('Google returned no refresh token');
-      writeCookie(c, SESSION_COOKIE, sealer.seal(tokens.refreshToken), SESSION_MAX_AGE);
-      return finish('connected');
+      if (!isPick || !readRefreshToken(c)) {
+        if (!tokens.refreshToken) throw new Error('Google returned no refresh token');
+        writeCookie(c, SESSION_COOKIE, sealer.seal(tokens.refreshToken), SESSION_MAX_AGE);
+      }
+      if (!isPick) return finish('connected');
+      const picked = c.req.query('picked_file_ids')?.split(',') ?? [];
+      const fileIds = picked.filter((id) => /^[\w-]+$/.test(id));
+      return finish(fileIds.length > 0 ? 'picked' : 'no-files', fileIds);
     } catch (cause) {
       log(`Google sign-in failed: ${cause instanceof Error ? cause.message : cause}`);
       return finish(cause instanceof GrantRejected ? 'expired' : 'failed');
