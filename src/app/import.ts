@@ -1,3 +1,4 @@
+import { uniqueName } from '@/library/attachments.ts';
 import { decodeText } from '@/library/encoding.ts';
 import { type FileInit, type Library, newNote } from '@/library/library.ts';
 import { typeOf } from '@/library/media.ts';
@@ -6,7 +7,7 @@ import { Places } from '@/library/places.ts';
 import { type Folder, type Id, type Item, isAttachment, type Note } from '@/library/types.ts';
 import { md5OfFile } from '@/sync/md5.ts';
 import { inBatches, type Watcher } from './batches.ts';
-import { LARGEST_FILE, uniqueName } from './files.ts';
+import { LARGEST_FILE } from './files.ts';
 import { relink } from './links.ts';
 import { readZip } from './zip.ts';
 

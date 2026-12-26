@@ -51,7 +51,8 @@ export function receivePicked(fileIds: readonly string[]): Picked {
 }
 
 /** What someone should know, apart from how many files there are. */
-function remarksOn({ ids, known, copied, tooLarge, unsupported, failed }: Opened): string[] {
+function remarksOn(opened: Opened): string[] {
+  const { ids, known, copied, documents, tooLarge, unsupported, failed } = opened;
   const remarks: string[] = [];
   if (known > 0 && known < ids.length) {
     remarks.push(`${known} of them ${known === 1 ? 'was' : 'were'} here already.`);
@@ -61,18 +62,26 @@ function remarksOn({ ids, known, copied, tooLarge, unsupported, failed }: Opened
     const what = copied.length === 1 ? 'this is a copy' : 'these are copies';
     remarks.push(`You are not allowed to change ${subject} in Drive, so ${what}${names}.`);
   }
+  if (documents.length > 0) {
+    const { subject, names } = nameFiles(documents);
+    const what =
+      documents.length === 1
+        ? 'is a copy of a Google document, which stays as it is'
+        : 'are copies of Google documents, which stay as they are';
+    remarks.push(`${subject} ${what}${names}.`);
+  }
   if (tooLarge.length > 0) {
     const { subject, names } = nameFiles(tooLarge);
     remarks.push(`${subject} ${tooLarge.length === 1 ? 'is' : 'are'} too large${names}.`);
   }
   if (unsupported.length > 0) {
     const { subject, names } = nameFiles(unsupported);
-    remarks.push(`NoteSync can’t open ${subject}, only ordinary files${names}.`);
+    remarks.push(`NoteSync opens ordinary files and Google documents, but not ${subject}${names}.`);
   }
   if (failed > 0) {
     const { email } = getServices().sync.getSnapshot();
     const account = email ? ` Did you pick ${failed === 1 ? 'it' : 'them'} as ${email}?` : '';
-    remarks.push(`Google Drive could not find ${plural(failed, 'file')}.${account}`);
+    remarks.push(`Google Drive did not hand out ${plural(failed, 'file')}.${account}`);
   }
   return remarks;
 }
@@ -96,7 +105,7 @@ export function showOpened(opened: Opened): void {
     remarks.unshift(
       isOne
         ? 'It stays where it is in Drive, and your changes are saved there.'
-        : 'They stay where they are in Drive, and your changes are saved there.',
+        : 'The files stay where they are in Drive, and your changes are saved there.',
     );
   }
   const isNew = opened.known < items.length;

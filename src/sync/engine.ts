@@ -1,3 +1,4 @@
+import { addAttachments, endingFor } from '../library/attachments.ts';
 import { encodeText, type TextStyle } from '../library/encoding.ts';
 import { newId } from '../library/ids.ts';
 import type { Library } from '../library/library.ts';
@@ -24,7 +25,10 @@ import {
   type SyncedText,
 } from '../library/types.ts';
 import { BREAK, isMostlyGone, LONGEST_SPELL } from '../library/versions.ts';
+import { encodePath } from '../markdown/links.ts';
+import { noteFromDocument, takePictures } from './documents.ts';
 import {
+  DOCUMENT_TYPE,
   type DriveClient,
   DriveError,
   type FilePatch,
@@ -106,6 +110,8 @@ export interface Opened {
   known: number;
   /** Names of those that only others may change. They were copied instead. */
   copied: string[];
+  /** Names of the documents of Google Docs, each of which was made a note of. */
+  documents: string[];
   tooLarge: string[];
   /** Names of what is no file, such as a spreadsheet of Google. */
   unsupported: string[];
@@ -129,6 +135,19 @@ type StyledText = Awaited<ReturnType<DriveClient['download']>>;
 
 /** The local folder for each folder in Drive, with null for the top level. */
 type FolderIds = Map<string, Id | null>;
+
+const nothingOpened = () => ({
+  opened: {
+    ids: [],
+    known: 0,
+    copied: [],
+    documents: [],
+    tooLarge: [],
+    unsupported: [],
+    failed: 0,
+  } as Opened,
+  found: new Map<string, Id | null>(),
+});
 
 /** The NoteSync folder is gone from Drive while notes here still belong to it. */
 export class RootMissingError extends Error {}
@@ -212,6 +231,8 @@ export class SyncEngine {
   #rootId = '';
   /** Set when something was left undone that only a full comparison can pick up again. */
   #incomplete = false;
+  /** What was picked last, and what has become of it so far. It can take a second try. */
+  #opening: ({ picked: Picked } & ReturnType<typeof nothingOpened>) | null = null;
   /** Files that Drive has refused, and when to try again. */
   readonly #refused = new Map<Id, { issue: SyncIssue; until: number }>();
   /** When Drive was last told to keep what was in a file, by its ID. */
@@ -268,6 +289,7 @@ export class SyncEngine {
     if (picked) {
       const opened = await this.#open(picked);
       await this.#library.flush();
+      this.#opening = null;
       this.#onOpened(opened);
     }
 
@@ -705,18 +727,13 @@ export class SyncEngine {
   // Files from outside the NoteSync folder
 
   /** Shows files that are somewhere else in Drive, and that stay there. */
-  async #open({ fileIds, folderId }: Picked): Promise<Opened> {
-    const opened: Opened = {
-      ids: [],
-      known: 0,
-      copied: [],
-      tooLarge: [],
-      unsupported: [],
-      failed: 0,
-    };
+  async #open(picked: Picked): Promise<Opened> {
+    if (this.#opening?.picked !== picked) this.#opening = { picked, ...nothingOpened() };
+    const { opened, found } = this.#opening;
+    const { fileIds, folderId } = picked;
     const wanted = new Set(fileIds);
-    const found = new Map<string, Id | null>();
-    await pool(wanted, DOWNLOADS_AT_ONCE, async (fileId) => {
+    const missing = [...wanted].filter((fileId) => !found.has(fileId));
+    await pool(missing, DOWNLOADS_AT_ONCE, async (fileId) => {
       this.#onProgress({ direction: 'down', done: found.size, total: wanted.size });
       try {
         found.set(fileId, await this.#openFile(fileId, folderId, opened));
@@ -747,6 +764,7 @@ export class SyncEngine {
       return null;
     }
     const { name, kind, size, modifiedAt } = file;
+    if (file.type === DOCUMENT_TYPE) return this.#convert(file, folderId, opened);
     if (kind === null || kind === 'folder') {
       opened.unsupported.push(name);
       return null;
@@ -808,6 +826,34 @@ export class SyncEngine {
     }
     opened.copied.push(name);
     return copy?.id ?? null;
+  }
+
+  /** Makes a note of a document of Google Docs, which stays as it is. */
+  async #convert(file: RemoteFile, folderId: Id | null, opened: Opened): Promise<Id | null> {
+    const library = this.#library;
+    const { name, createdAt, modifiedAt: updatedAt } = file;
+    let written: string;
+    try {
+      written = await this.#drive.exportDocument(file.id);
+    } catch (error) {
+      if (!(error instanceof DriveError) || error.reason !== 'exportSizeLimitExceeded') throw error;
+      opened.tooLarge.push(name);
+      return null;
+    }
+    const { text, pictures } = takePictures(written);
+    const title = titleFromFileName(name);
+    const files = await addAttachments(
+      library,
+      pictures.map(({ type, data }, i) => {
+        return { title: `${title} ${i + 1}.${endingFor(type)}`, type, data, createdAt, updatedAt };
+      }),
+    );
+    const addresses = files.map((picture, i): [string, string] => {
+      return [pictures[i]?.label ?? '', encodePath(library.places.relativePath(picture, folderId))];
+    });
+    const content = noteFromDocument(text, new Map(addresses));
+    opened.documents.push(name);
+    return library.createNote({ title, content, folderId, createdAt, updatedAt }).id;
   }
 
   /**

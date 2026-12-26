@@ -1,10 +1,10 @@
+import { uniqueName } from '@/library/attachments.ts';
 import type { Library } from '@/library/library.ts';
 import { typeOf } from '@/library/media.ts';
 import { diskName } from '@/library/names.ts';
 import { folderPath, Places } from '@/library/places.ts';
 import { type Attachment, type Id, type Item, isAttachment } from '@/library/types.ts';
 import { inBatches, type Watcher } from './batches.ts';
-import { uniqueName } from './files.ts';
 import { linksIn, relink } from './links.ts';
 import { ZipWriter } from './zip.ts';
 

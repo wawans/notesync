@@ -308,9 +308,18 @@ function isFromElsewhere(now: Text, was: Text): boolean {
 export function keepLayout(before: string, after: string): string {
   const was = read(before);
   const written = read(mendBlocks(mendAddresses(after, before), was));
-  if (isFromElsewhere(written, was)) return after;
-  const now = renameFootnotes(written, was);
+  return isFromElsewhere(written, was) ? after : rewrite(was, written, after);
+}
 
+/** Drops what only Docs does to a text, for a document that was never a note. */
+export function tidyDocument(exported: string): string {
+  const nothing = read('');
+  return rewrite(nothing, read(mendBlocks(exported, nothing)), exported);
+}
+
+/** Returns `after` if something would get lost. */
+function rewrite(was: Text, written: Text, after: string): string {
+  const now = renameFootnotes(written, was);
   const partners = findPartners(was, now);
   const leftToDocs = new Set<number>();
   while (leftToDocs.size < 20) {

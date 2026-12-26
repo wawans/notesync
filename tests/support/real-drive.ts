@@ -6,6 +6,7 @@ import { type Content, type FakeDrive, type Fault, REFUSALS, refusal } from './f
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
+const DOCUMENT = 'application/vnd.google-apps.document';
 /** Longer than the change log was ever seen to take. */
 const PATIENCE = 30_000;
 /** Google counts the requests of all tests together. */
@@ -263,7 +264,9 @@ export class RealDrive {
       },
     );
     this.#expect(created);
-    if (file.content !== undefined) await this.#fill(created.id, file.content, file.mimeType);
+    // Google makes a document of Markdown.
+    const type = file.mimeType === DOCUMENT ? undefined : file.mimeType;
+    if (file.content !== undefined) await this.#fill(created.id, file.content, type);
     return created;
   }
 

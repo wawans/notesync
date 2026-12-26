@@ -221,7 +221,8 @@ function DriveSection() {
         <div className="space-y-2.5 pt-1.5">
           <p className="text-soft">
             Is there Markdown in other folders of your Drive? NoteSync can open the files you
-            choose. They stay where they are, and your changes are saved there.
+            choose. They stay where they are, and your changes are saved there. Of Google documents,
+            you get a copy in Markdown.
           </p>
           <Button onClick={() => void pickFiles()}>
             <FileSearch size={14} aria-hidden="true" />

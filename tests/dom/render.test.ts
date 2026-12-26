@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Attachment, Item, Note } from '@/library/types.ts';
 import { loadAll, readSize, type Surroundings, surroundingsAt } from '@/markdown/embeds.ts';
+import { slugify } from '@/markdown/links.ts';
 import { PreviewDom, renderNodes } from '@/markdown/preview-dom.ts';
-import { findSection, renderBlocks, slugify } from '@/markdown/render.ts';
+import { findSection, renderBlocks } from '@/markdown/render.ts';
 
 function show(markdown: string): HTMLElement {
   const root = document.createElement('div');

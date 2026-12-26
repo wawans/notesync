@@ -103,7 +103,7 @@ test('shows several files in the folder that was open, and tells about the rest'
   google.picks = [first.id, second.id, picture.id, table.id];
   await openFromDrive(app);
   await expect(app.page.getByText('Opened 2 notes and 1 file')).toBeVisible();
-  await expect(app.page.getByText('NoteSync can’t open “Budget”')).toBeVisible();
+  await expect(app.page.getByText('but not “Budget”')).toBeVisible();
   await expect(app.page.getByRole('region', { name: 'Work' })).toBeVisible();
   await expect(app.list).toHaveCount(3);
   await app.synced();
@@ -115,6 +115,37 @@ test('shows several files in the folder that was open, and tells about the rest'
     'One.md',
     'Two.txt',
     'cat.png',
+  ]);
+});
+
+test('makes a note of a Google document, with its pictures', async ({ app, google }) => {
+  const { drive } = google;
+  const picture = png(80, 60, [200, 80, 40]).toString('base64');
+  const document = drive.add({
+    name: 'Trip',
+    mimeType: 'application/vnd.google-apps.document',
+    content: `# Day one {#day-one}\n\nBy train \\- then by boat.\n\n![A boat][image1]\n\n[image1]: <data:image/png;base64,${picture}>\n`,
+  });
+  await app.connect();
+  google.picks = [document.id];
+  await openFromDrive(app);
+  await expect(app.page.getByText('“Trip” is a copy of a Google document')).toBeVisible();
+  await expect(app.title).toHaveValue('Trip');
+  await expect(app.text).toContainText('By train - then by boat.');
+  await expect(app.text.getByRole('img', { name: 'A boat' })).toBeVisible();
+  await expect(app.sidebar.getByRole('link', { name: 'Elsewhere in Drive' })).toHaveCount(0);
+
+  await app.synced();
+  expect(drive.find('Trip.md').content).toBe(
+    '# Day one\n\nBy train - then by boat.\n\n![A boat](Attachments/Trip%201.png)',
+  );
+  expect(drive.paths()).toEqual([
+    'NoteSync/',
+    'NoteSync/Attachments/',
+    'NoteSync/Attachments/Trip 1.png',
+    'NoteSync/Trip.md',
+    'NoteSync/Welcome to NoteSync.md',
+    'Trip',
   ]);
 });
 

@@ -3,6 +3,7 @@ import { describe, expect } from 'vitest';
 import { OfflineError } from '../../src/sync/drive.ts';
 import { Device } from '../support/device.ts';
 import type { FakeDrive } from '../support/fake-drive.ts';
+import { png } from '../support/png.ts';
 import type { RealDrive } from '../support/real-drive.ts';
 import { isReal, test } from '../support/sync-test.ts';
 
@@ -439,6 +440,7 @@ describe('picking', () => {
       ids: [laptop.note('README').id],
       known: 0,
       copied: [],
+      documents: [],
       tooLarge: ['server.txt'],
       unsupported: ['Budget'],
       failed: 1,
@@ -460,6 +462,87 @@ describe('picking', () => {
     await phone.sync();
     expect(laptop.outline()).toEqual(['README = # Read me\n']);
     expect(phone.outline()).toEqual(laptop.outline());
+  });
+});
+
+describe('a document of Google Docs', () => {
+  const DOCUMENT = 'application/vnd.google-apps.document';
+  const picture = png(40, 30, [200, 80, 40]).toString('base64');
+  const content = `# Trip {#trip}\n\nSome **bold** text \\- and a line.\n\n![A square][image1]\n\n[image1]: <data:image/png;base64,${picture}>\n`;
+
+  test('becomes a note with its pictures, and stays as it is', async ({ drive, laptop, phone }) => {
+    const file = await drive.add({ name: 'Trip/Norway', mimeType: DOCUMENT, content });
+    const before = await drive.find('Trip/Norway');
+    const work = laptop.library.createFolder('Work');
+    const opened = await laptop.pick([file.id], work.id);
+
+    const note = laptop.note('Trip/Norway');
+    expect(opened).toMatchObject({ ids: [note.id], documents: ['Trip/Norway'], failed: 0 });
+    expect(note.folderId).toBe(work.id);
+    expect(note.updatedAt).toBe(Date.parse(before.modifiedTime));
+    const [first, ...others] = laptop.library.getSnapshot().files;
+    expect(others).toEqual([]);
+    expect(first).toMatchObject({ title: 'Trip/Norway 1.png', type: 'image/png' });
+    expect(note.content.replace(/ \{#trip\}/, '')).toBe(
+      '# Trip\n\nSome **bold** text - and a line.\n\n![A square](../Attachments/Trip-Norway%201.png)',
+    );
+
+    await laptop.sync();
+    await phone.sync();
+    expect(phone.outline()).toEqual(laptop.outline());
+    expect(await drive.paths()).toEqual([
+      'NoteSync/',
+      'NoteSync/Attachments/',
+      'NoteSync/Attachments/Trip/Norway 1.png',
+      'NoteSync/Work/',
+      'NoteSync/Work/Trip/Norway.md',
+      'Trip/Norway',
+    ]);
+    const after = await drive.find('Trip/Norway');
+    expect(after.modifiedTime).toBe(before.modifiedTime);
+    expect(after.appProperties ?? {}).toEqual({});
+
+    // Someone who picks it again wants to have it as it is now. The picture is there already.
+    await laptop.pick([file.id]);
+    expect(laptop.live()).toHaveLength(2);
+    expect(laptop.library.files.size).toBe(1);
+  });
+
+  test('can be too large for Google, or not meant to be copied', async ({ drive, laptop }) => {
+    const one = await drive.add({ name: 'Photos', mimeType: DOCUMENT, content });
+    const two = await drive.add({ name: 'Secret', mimeType: DOCUMENT, content });
+    const refuse = (id: string, reason: string) =>
+      laptop.failWhen(({ path }) => path.endsWith(`${id}/export`), 403, reason);
+    const { stop } = refuse(one.id, 'exportSizeLimitExceeded');
+    expect(await laptop.pick([one.id])).toMatchObject({ ids: [], tooLarge: ['Photos'], failed: 0 });
+    stop();
+    refuse(two.id, 'cannotExportFile');
+    expect(await laptop.pick([two.id])).toMatchObject({ ids: [], tooLarge: [], failed: 1 });
+    expect(laptop.library.getSnapshot()).toMatchObject({ notes: [], files: [], folders: [] });
+  });
+
+  test('is made a note of only once, even if something else fails', async ({ drive, laptop }) => {
+    const names = ['Untitled document', 'Untitled document', 'Third'];
+    const files = await Promise.all(
+      names.map((name, i) => {
+        const other = png(40, 30, [i * 50, 0, 0]).toString('base64');
+        return drive.add({ name, mimeType: DOCUMENT, content: content.replace(picture, other) });
+      }),
+    );
+    const { file } = await addProject(drive);
+    const picked = { fileIds: [...files.map(({ id }) => id), file.id], folderId: null };
+    await laptop.sync();
+    drive.fault = ({ method }) => (method === 'PATCH' ? 'drop' : null);
+    await expect(laptop.engine.sync({ picked })).rejects.toThrow(OfflineError);
+    drive.fault = () => null;
+    await drive.settled();
+    await laptop.engine.sync({ picked });
+    expect(laptop.live()).toHaveLength(4);
+    expect([...laptop.library.files.values()].map(({ title }) => title).sort()).toEqual([
+      'Third 1.png',
+      'Untitled document 1 (2).png',
+      'Untitled document 1.png',
+    ]);
   });
 });
 

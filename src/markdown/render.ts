@@ -7,7 +7,7 @@ import MarkdownIt, {
   type Token,
 } from 'markdown-it';
 import footnote from 'markdown-it-footnote';
-import { isLocal, wikiAddress, wikiLinkAt, wikiLinkText } from './links.ts';
+import { isLocal, slugify, wikiAddress, wikiLinkAt, wikiLinkText } from './links.ts';
 import { tagAt } from './meta.ts';
 import { splitFrontMatter } from './source.ts';
 
@@ -122,15 +122,6 @@ md.core.ruler.after('block', 'lone_dashes', loneDashes);
 
 const textOf = (tokens: Token[]): string =>
   tokens.map((token) => (token.children ? textOf(token.children) : token.content)).join('');
-
-/** The same scheme as GitHub, so that links to headings keep working elsewhere. */
-export function slugify(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
-    .replace(/\s/g, '-');
-}
 
 function headingIds(state: StateCore): void {
   const used = new Map<string, number>();

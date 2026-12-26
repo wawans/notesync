@@ -6,6 +6,8 @@ import { md5 } from './md5.ts';
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_TYPE = 'application/vnd.google-apps.folder';
+/** A document of Google Docs. It is no file, but Google can write one from it. */
+export const DOCUMENT_TYPE = 'application/vnd.google-apps.document';
 const MARKDOWN_TYPE = 'text/markdown';
 const MARKDOWN_TEXT = `${MARKDOWN_TYPE}; charset=UTF-8`;
 const FILE_FIELDS =
@@ -47,6 +49,8 @@ const TIME_LIMIT = 60_000;
 const SLOWEST_BYTES_PER_MS = 16;
 /** Drive wants every part but the last to be a multiple of this. */
 export const PART_UNIT = 2 ** 18;
+/** Google does not write files that are larger than this. */
+const LARGEST_EXPORT = 10_000_000;
 /** Keeps the search expression, which travels in the URL, at a sane length. */
 const PARENTS_PER_QUERY = 40;
 
@@ -473,6 +477,13 @@ export class DriveClient {
   /** What a file says, and how that was put into it. */
   async download(fileId: string): Promise<{ text: string; style: TextStyle }> {
     return decodeText(new Uint8Array(await this.downloadData(fileId)));
+  }
+
+  /** Has Google write a document as Markdown. Its pictures are in the text as well. */
+  exportDocument(fileId: string): Promise<string> {
+    const query = new URLSearchParams({ mimeType: MARKDOWN_TYPE });
+    const read = (response: Response) => response.text();
+    return this.#request(`${API}/files/${fileId}/export?${query}`, {}, read, LARGEST_EXPORT);
   }
 
   /** Everything that was in a file as far as Drive still knows, up to what is in it now. */

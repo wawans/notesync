@@ -155,6 +155,15 @@ export function findAddresses(content: string, { text, start } = linksArea(conte
   return found.sort((a, b) => a.from - b.from);
 }
 
+/** The same scheme as GitHub, so that links to headings keep working elsewhere. */
+export function slugify(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
 /** What an address in Markdown means, without backslashes and percent signs. */
 export const readAddress = (written: string): string =>
   decodeAddress(written.replace(/\\([!-/:-@[-`{-~])/g, '$1'));

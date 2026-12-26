@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 const FOLDER = 'application/vnd.google-apps.folder';
+const DOCUMENT = 'application/vnd.google-apps.document';
 
 /** Text for text files, bytes for everything else. */
 export type Content = string | Uint8Array<ArrayBuffer>;
@@ -344,13 +345,22 @@ export class FakeDrive {
       return this.#create(metadata, content);
     }
 
-    const [, id, isEarlier, revisionId] =
-      /^\/files\/([\w-]+)(\/revisions(?:\/(\w+))?)?$/.exec(path) ?? [];
+    const [, id, isExport, isEarlier, revisionId] =
+      /^\/files\/([\w-]+)(?:(\/export)|(\/revisions(?:\/(\w+))?))?$/.exec(path) ?? [];
     if (!id) throw new HttpError(404, 'notFound');
     if (this.hidden.has(id)) throw new HttpError(404, 'notFound');
     const file = this.#file(id);
     if (isEarlier) return this.#revision(method, file, revisionId, query, body);
-    if (method === 'GET') return query.get('alt') === 'media' ? file.content : this.#resource(file);
+    if (isExport) {
+      // What the document says is kept as the Markdown that Google would make of it.
+      if (file.mimeType !== DOCUMENT) throw new HttpError(403, 'fileNotExportable');
+      return file.content ?? '';
+    }
+    if (method === 'GET' && query.get('alt') === 'media') {
+      if (file.mimeType === DOCUMENT) throw new HttpError(403, 'fileNotDownloadable');
+      return file.content;
+    }
+    if (method === 'GET') return this.#resource(file);
     if (method === 'PATCH') {
       return this.#update(file, query, ...this.#body(headers, body, isUpload));
     }
@@ -555,6 +565,8 @@ export class FakeDrive {
   }
 
   #resource(file: StoredFile): Record<string, unknown> {
+    // Documents of Google have no data of their own.
+    const content = file.mimeType === DOCUMENT ? null : file.content;
     return {
       kind: 'drive#file',
       id: file.id,
@@ -565,9 +577,9 @@ export class FakeDrive {
       explicitlyTrashed: file.explicitlyTrashed,
       trashedTime: file.trashedTime ?? undefined,
       version: String(file.version),
-      headRevisionId: file.revisions.at(-1)?.id,
-      size: file.content === null ? undefined : String(Buffer.from(file.content).length),
-      md5Checksum: file.content === null ? undefined : md5(file.content),
+      headRevisionId: content === null ? undefined : file.revisions.at(-1)?.id,
+      size: content === null ? undefined : String(Buffer.from(content).length),
+      md5Checksum: content === null ? undefined : md5(content),
       createdTime: file.createdTime,
       modifiedTime: file.modifiedTime,
       appProperties: Object.keys(file.appProperties).length > 0 ? file.appProperties : undefined,

@@ -1,7 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { strToU8 } from 'fflate';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { addFiles, markdownFor, uniqueName } from '@/app/files.ts';
+import { addFiles, markdownFor } from '@/app/files.ts';
 import {
   correctLinks,
   headingOptions,
@@ -12,6 +12,7 @@ import {
 } from '@/app/links.ts';
 import { surroundingsOf } from '@/app/media.ts';
 import { provideServices } from '@/app/services.ts';
+import { uniqueName } from '@/library/attachments.ts';
 import { Library } from '@/library/library.ts';
 import type { Attachment, Id, Item, Note, SyncedItem } from '@/library/types.ts';
 import type { SyncController } from '@/sync/controller.ts';
