@@ -67,7 +67,7 @@ export interface NewProduct {
 
 export interface NewCheckout {
   products: string[];
-  customer_email: string;
+  customer_email?: string;
   customer_ip_address?: string;
   /** Ends up on the order and on the subscription as well. */
   metadata: Metadata;

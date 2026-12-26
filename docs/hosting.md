@@ -61,7 +61,7 @@ Without this step, everything is free and without a limit. With it, people can h
 
 1. Create an account and an organization in the [sandbox of Polar](https://sandbox.polar.sh/start).
 2. Open **Settings → Access Tokens** there and click **Create token**. It needs these scopes: `organizations:write`, `products:write`, `checkouts:write`, `customer_sessions:write`, `orders:read` and `subscriptions:read`.
-3. Add these lines to `.env`, and run `docker compose --profile https up -d` again. `ADMIN_EMAIL` is the address of the Google account that may set the prices.
+3. Add these lines to `.env`, and run `docker compose --profile https up -d` again. `ADMIN_EMAIL` is the address of the Google account that may set the prices, the way NoteSync shows it in the settings.
 
    ```sh
    POLAR_TOKEN=the token

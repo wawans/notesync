@@ -156,7 +156,7 @@ export class Shop {
     if (!product || product.is_archived) return null;
     return this.#polar.createCheckout({
       products: [product.id],
-      customer_email: account.email,
+      ...(account.email && { customer_email: account.email }),
       ...(ip && { customer_ip_address: ip }),
       metadata: markFor(account),
       success_url: `${origin}/app?plan=bought`,

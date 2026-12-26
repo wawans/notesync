@@ -67,11 +67,12 @@ export function PlansDialog({ isOpen }: { isOpen: boolean }) {
     askForPlan().catch(() => {});
   }, []);
 
+  const isPointless = hasPlan || !offers;
   useEffect(() => {
-    if (!isOpen || !hasPlan) return;
+    if (!isOpen || !isPointless) return;
     closeDialog();
-    toast.success('You have a plan, so there is room for as many notes as you like.');
-  }, [isOpen, hasPlan]);
+    toast.success('There is room for as many notes as you like.');
+  }, [isOpen, isPointless]);
 
   if (!offers) return null;
   const count = countNotes();

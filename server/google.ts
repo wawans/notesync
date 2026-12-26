@@ -26,6 +26,7 @@ export interface TokenSet {
 export interface Account {
   /** Stays the same for as long as the account exists. */
   id: string;
+  /** Empty if Google does not tell, which it does not rule out. */
   email: string;
 }
 
@@ -149,7 +150,7 @@ export async function fetchAccount(fetcher: typeof fetch, accessToken: string): 
   }
   if (!response.ok) throw new GoogleUnavailable(`Google Drive answered with ${response.status}`);
   const { user } = (await response.json()) as {
-    user: { permissionId: string; emailAddress: string };
+    user: { permissionId: string; emailAddress?: string };
   };
-  return { id: user.permissionId, email: user.emailAddress };
+  return { id: user.permissionId, email: user.emailAddress ?? '' };
 }
