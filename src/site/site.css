@@ -542,6 +542,11 @@ section h2 {
     padding: 0.1em 0.25em;
     margin-inline: -0.25em;
     color: inherit;
+
+    /* The background takes away some of the contrast. */
+    b {
+      color: color-mix(in oklab, var(--pencil), var(--ink) 35%);
+    }
   }
 }
 
