@@ -16,6 +16,13 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
+      # Only for a copy that is open to the public, see docs/hosting.md.
+      OPERATOR_NAME: ${OPERATOR_NAME:-}
+      OPERATOR_EMAIL: ${OPERATOR_EMAIL:-}
+      OPERATOR_ADDRESS: ${OPERATOR_ADDRESS:-}
+      POLAR_TOKEN: ${POLAR_TOKEN:-}
+      POLAR_SANDBOX: ${POLAR_SANDBOX:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
     # It has nothing to store: notes are in the browser and in Google Drive.
     read_only: true
     cap_drop: [ALL]

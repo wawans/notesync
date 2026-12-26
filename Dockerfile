@@ -15,7 +15,7 @@ RUN npm ci --omit=dev
 FROM node:26-alpine
 ENV NODE_ENV=production
 WORKDIR /app
-COPY package.json ./
+COPY LICENSE package.json ./
 COPY server ./server
 COPY --from=packages /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
