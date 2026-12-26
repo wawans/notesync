@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { Attachment, Item, Note } from '@/library/types.ts';
+import { loadAll, readSize, type Surroundings, surroundingsAt } from '@/markdown/embeds.ts';
 import { PreviewDom, renderNodes } from '@/markdown/preview-dom.ts';
-import { renderBlocks, slugify } from '@/markdown/render.ts';
+import { findSection, renderBlocks, slugify } from '@/markdown/render.ts';
 
 function show(markdown: string): HTMLElement {
   const root = document.createElement('div');
@@ -106,6 +108,232 @@ describe('tags', () => {
   });
 });
 
+describe('links to other notes', () => {
+  const links = (markdown: string) =>
+    [...show(markdown).querySelectorAll('a')].map((link) => [
+      link.textContent,
+      link.getAttribute('href'),
+    ]);
+
+  it('can be written in double brackets', () => {
+    expect(links('[[Plan]], [[Work/Next year|soon]] and [[Plan#Part one]]')).toEqual([
+      ['Plan', 'Plan'],
+      ['soon', 'Work/Next%20year'],
+      ['Plan > Part one', 'Plan#Part%20one'],
+    ]);
+    expect(links('[[#Part one]] [[#^abc]] [[A#B#C|]]')).toEqual([
+      ['Part one', '#Part%20one'],
+      ['abc', '#%5Eabc'],
+      ['A > B > C', 'A#B%23C'],
+    ]);
+    expect(links('| a |\n|---|\n| [[Plan\\|the plan]] |')).toEqual([['the plan', 'Plan']]);
+    expect(links('[[100% sure (really)]]')).toEqual([
+      ['100% sure (really)', '100%25%20sure%20%28really%29'],
+    ]);
+  });
+
+  it('leaves everything else in brackets alone', () => {
+    expect(links('[[1]](https://example.com) is a source')).toEqual([
+      ['[1]', 'https://example.com'],
+    ]);
+    for (const text of [
+      '[[ -f file ]]',
+      '[[]]',
+      '[[|x]]',
+      '\\[[Plan]]',
+      '`[[Plan]]`',
+      '[[a\nb]]',
+    ]) {
+      expect(links(text), text).toEqual([]);
+    }
+    // One link can't be inside of another, and as always in Markdown the inner one wins.
+    expect(links('[a [[b]] c](https://example.com/)')[0]).toEqual(['b', 'b']);
+  });
+
+  it('never ask the server for what is in the library', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p></p>';
+    const source = `![](a.png) ![[b.png]] <img src="c.png" srcset="d.png 2x"> <video src="e.mp4"
+      poster="f.png"></video> <audio><source src="g.mp3"></audio> <img src="/h.png">`;
+    root.append(...renderNodes(source));
+    expect(root.querySelector('[src], [srcset], [poster]')).toBeNull();
+    const names = [...root.querySelectorAll('.embed .embed-name')].map((name) => name.textContent);
+    expect(names).toEqual(['a.png', 'b.png', 'c.png', 'e.mp4', 'g.mp3', '/h.png']);
+    // Pictures from the web are none of our business.
+    expect(show('![x](https://example.com/x.png)').querySelector('img')?.src).toBe(
+      'https://example.com/x.png',
+    );
+  });
+
+  it('know the part of a note that they lead to', () => {
+    const note = [
+      '---', // 0
+      'a: b',
+      '---',
+      '# One', // 3
+      'text ^block-name',
+      '## Details',
+      'more', // 6
+      '# Two',
+      '## Details', // 8
+      '- item ^4f6a2c',
+      '- other',
+      '', // 11
+      '| a |',
+      '|---|',
+      '| b |',
+      '', // 15
+      '^table',
+    ].join('\n');
+    const find = (anchor: string) => {
+      const section = findSection(note, anchor);
+      return section && [section.line, section.end];
+    };
+    expect(find('One')).toEqual([3, 7]);
+    expect(find('details')).toEqual([5, 7]);
+    expect(find('Two#Details')).toEqual([8, 17]);
+    expect(find('details-1')).toEqual([8, 17]);
+    expect(find('^block-name')).toEqual([4, 5]);
+    expect(find('^4f6a2c')).toEqual([9, 10]);
+    expect(find('^table')).toEqual([12, 15]);
+    expect(find('Three')).toBeNull();
+    expect(find('^nothing')).toBeNull();
+    expect(find('')).toBeNull();
+    expect(show('text ^block-name').textContent).toBe('text');
+    expect(show('x ^2 and y ^n').textContent).toBe('x ^2 and y ^n');
+  });
+});
+
+describe('pictures, files and notes in a note', () => {
+  const picture = (title: string, md5 = title): Attachment =>
+    ({ id: title, title, type: '', size: 1200, md5 }) as Attachment;
+  const note = (title: string, content: string): Note =>
+    ({ id: title, title, content, rev: content }) as Note;
+
+  /** A library with these items at its top level. */
+  function library(...items: Item[]) {
+    const known = new Map(items.map((item) => [item.title, item]));
+    const loaded: string[] = [];
+    const source: Surroundings = {
+      noteId: 'open',
+      find: (address) => known.get(decodeURIComponent(address.replace(/#.*/, ''))) ?? null,
+      load: async ({ title }) => {
+        loaded.push(title);
+        return `blob:${title}`;
+      },
+      ready: () => null,
+      isHere: ({ size }) => size < 1e6,
+      of: (other) => ({ ...source, noteId: other.id }),
+    };
+    const root = document.createElement('div');
+    const preview = new PreviewDom(root, source);
+    return { known, loaded, source, root, preview };
+  }
+
+  it('show pictures from the library in the size someone wants', async () => {
+    const { root, preview } = library(picture('cat.png'), picture('my dog.jpg'));
+    preview.update(
+      '![A cat|300](cat.png) and ![[my dog.jpg|200x100]] <img src="cat.png" width="50">',
+    );
+    await expect.poll(() => root.querySelectorAll('img').length).toBe(3);
+    const [cat, dog, small] = root.querySelectorAll('img');
+    expect(cat).toMatchObject({ alt: 'A cat', width: 300 });
+    expect(cat?.getAttribute('src')).toBe('blob:cat.png');
+    expect(dog).toMatchObject({ alt: 'my dog.jpg', width: 200 });
+    expect(dog?.style.height).toBe('100px');
+    expect(small?.width).toBe(50);
+    expect(readSize('Route 66')).toEqual({ alt: 'Route 66' });
+    expect(show('![x|40](https://example.com/x.png)').querySelector('img')).toMatchObject({
+      alt: 'x',
+      width: 40,
+    });
+  });
+
+  it('have players for sound and video, and cards for the rest', async () => {
+    const { root, preview } = library(picture('a.mp3'), picture('b.mp4'), picture('c.pdf'));
+    preview.update('![[a.mp3]] ![](b.mp4) ![[c.pdf#page=2]] ![[d.png]]');
+    await expect
+      .poll(() => root.querySelectorAll('audio[controls], video[controls]').length)
+      .toBe(2);
+    const cards = [...root.querySelectorAll<HTMLElement>('.embed-card')];
+    expect(cards.map((card) => [card.textContent, card.dataset.open])).toEqual([
+      ['c.pdfPDF, 1 kB', 'c.pdf#page%3D2'],
+      ['d.pngNot found', 'd.png'],
+    ]);
+  });
+
+  it('look again when something has changed', async () => {
+    const { known, loaded, root, preview } = library();
+    preview.update('![[cat.png]] and [[Plan]]');
+    expect(root.querySelector('.embed-card.missing')).not.toBeNull();
+    expect(root.querySelector('a')?.className).toBe('missing');
+
+    known.set('cat.png', picture('cat.png', 'first'));
+    known.set('Plan', note('Plan', ''));
+    preview.refresh();
+    preview.refresh();
+    await expect.poll(() => root.querySelector('img')?.getAttribute('src')).toBe('blob:cat.png');
+    expect(root.querySelector('a')?.className).toBe('');
+    expect(loaded).toEqual(['cat.png']);
+
+    const shown = root.querySelector('img');
+    known.set('cat.png', picture('cat.png', 'second'));
+    preview.refresh();
+    await expect.poll(() => root.querySelector('img') !== shown).toBe(true);
+    known.delete('cat.png');
+    preview.refresh();
+    expect(root.querySelector('img')).toBeNull();
+  });
+
+  it('say so if a file can not be loaded, and try again later', async () => {
+    const { root, source, preview } = library(picture('cat.png'));
+    const load = source.load;
+    source.load = () => Promise.reject(new Error('No connection'));
+    preview.update('![[cat.png]]');
+    await expect.poll(() => root.textContent).toContain('Can’t be loaded right now');
+    source.load = load;
+    preview.refresh();
+    await expect.poll(() => root.querySelector('img')).not.toBeNull();
+  });
+
+  it('wait for a click before something large is downloaded', async () => {
+    const { loaded, root, preview } = library({ ...picture('film.mp4'), size: 50_000_000 });
+    preview.update('![[film.mp4]]');
+    expect(root.querySelector('[data-load]')?.textContent).toContain('50 MB');
+    await loadAll(root);
+    expect(loaded).toEqual([]);
+  });
+
+  it('show another note, or a part of it, but only one inside of the other', async () => {
+    const { root, source, preview } = library(
+      note(
+        'Plan',
+        '---\na: b\n---\n# Goals\n\n- [ ] swim\n\n![[cat.png]] ![[Loop]]\n\n# Rest\n\nno',
+      ),
+      note('Loop', '![[Loop]]'),
+      picture('cat.png'),
+    );
+    preview.update('- [ ] mine\n\n![[Plan#Goals]]');
+    const inner = root.querySelector('.embed-note') as HTMLElement;
+    expect(inner.querySelector('.embed-title')?.textContent).toBe('Plan');
+    expect(inner.querySelector('h1')?.textContent).toBe('Goals');
+    expect(inner.textContent).not.toContain('Rest');
+    await expect.poll(() => inner.querySelector('img')).not.toBeNull();
+    expect(inner.querySelector('.embed-note')).toBeNull();
+    expect(inner.querySelector('.embed-card')?.textContent).toBe('LoopNote');
+    // Its checkboxes belong to the other note, and so do its links.
+    const [mine, theirs] = root.querySelectorAll('input');
+    expect(preview.lineOf(mine as Element)).toBe(0);
+    expect(theirs?.disabled).toBe(true);
+    expect(surroundingsAt(theirs as Element, source).noteId).toBe('Plan');
+    expect(surroundingsAt(mine as Element, source).noteId).toBe('open');
+
+    preview.update('![[Plan]]');
+    expect(root.textContent).toContain('Rest');
+    expect(root.textContent).not.toContain('a: b');
+  });
+});
+
 describe('checkboxes', () => {
   it('knows the line of every task, also in nested lists and quotes', () => {
     const root = show('- [ ] one\n- [x] two\n  1. [X] three\n\n> - [ ] four');
@@ -148,7 +376,7 @@ describe('safety', () => {
   ])('removes a dangerous %s', (_name, source) => {
     const root = show(`${source}\n\nafter`);
     const dangerous =
-      'script, style, svg, iframe, object, embed, form, input, button, base, meta, [style]';
+      'script, style, svg, iframe, object, embed, form, input, button:not(.embed-card), base, meta, [style]';
     expect(root.querySelector(dangerous)).toBeNull();
     for (const element of root.querySelectorAll('*')) {
       for (const { name, value } of element.attributes) {

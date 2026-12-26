@@ -1,7 +1,7 @@
 import { syntaxTree } from '@codemirror/language';
 import { type EditorState, findColumn, type Line, type Text } from '@codemirror/state';
 import type { SyntaxNode, Tree } from '@lezer/common';
-import { splitFrontMatter } from '@/markdown/meta.ts';
+import { splitFrontMatter } from '@/markdown/source.ts';
 import { columnAt } from './prefix.ts';
 
 export type LineKind =

@@ -6,7 +6,7 @@ test('saves while typing, also for other tabs', async ({ app }) => {
   const other = await app.context.newPage();
   await other.goto(app.url);
   await app.write('Draft', 'First words');
-  await expect(other.locator('[data-note]').filter({ hasText: 'First words' })).toBeVisible();
+  await expect(other.locator('[data-item]').filter({ hasText: 'First words' })).toBeVisible();
   await other.close();
   await app.page.reload();
   await expect(app.title).toHaveValue('Draft');
@@ -179,11 +179,11 @@ test('takes in files that are dropped on the window', async ({ app }) => {
     data.items.add(new File(['plain'], 'Plain.txt', { type: 'text/plain' }));
     return data;
   });
-  await app.note.dispatchEvent('dragenter', { dataTransfer: files });
-  const target = app.page.getByText('Drop to import as notes');
-  await expect(target).toBeVisible();
-  await target.dispatchEvent('drop', { dataTransfer: files });
-  await expect(target).toHaveCount(0);
+  await app.sidebar.dispatchEvent('dragover', { dataTransfer: files });
+  const hint = app.page.getByText('Drop to import');
+  await expect(hint).toBeVisible();
+  await app.sidebar.dispatchEvent('drop', { dataTransfer: files });
+  await expect(hint).toHaveCount(0);
   await expect(app.page.getByText('Imported 2 notes')).toBeVisible();
   await expect(app.list.filter({ hasText: 'Plain' })).toBeVisible();
   await app.openNote('Dropped');

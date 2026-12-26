@@ -1,9 +1,9 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { Tooltip } from '@base-ui/react/tooltip';
-import { type DragEvent, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Toaster } from 'sonner';
-import { createNote, importFiles, saveNow } from './app/actions.ts';
+import { createNote, importDropped, saveNow } from './app/actions.ts';
 import { openDialog } from './app/dialogs.ts';
 import { PHONE, useMedia, WIDE } from './app/platform.ts';
 import { getPreferences, setPreferences, usePreferences } from './app/preferences.ts';
@@ -36,6 +36,11 @@ function runShortcut(event: KeyboardEvent, pane: PaneHandle | null, search: () =
     case 's':
       saveNow();
       return true;
+    case 'p':
+      // The browser would not wait for pictures that are still missing.
+      if (!pane) return false;
+      pane.print();
+      return true;
     case '/':
       openDialog({ type: 'shortcuts' });
       return true;
@@ -46,27 +51,59 @@ function runShortcut(event: KeyboardEvent, pane: PaneHandle | null, search: () =
   return false;
 }
 
-/** Files dropped anywhere become notes. */
-function useFileDrop() {
-  const [isDropping, setIsDropping] = useState(false);
-  const isFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
-  return {
-    isDropping,
-    dropProps: {
-      onDragEnterCapture: (event: DragEvent) => {
-        if (isFiles(event)) setIsDropping(true);
-      },
-    },
-    overlayProps: {
-      onDragOver: (event: DragEvent) => event.preventDefault(),
-      onDragLeave: () => setIsDropping(false),
-      onDrop: (event: DragEvent) => {
-        event.preventDefault();
-        setIsDropping(false);
-        void importFiles([...event.dataTransfer.files]);
-      },
-    },
-  };
+type DropZone = 'note' | 'library' | null;
+
+/** Files can be dropped anywhere. Over a note they become a part of it, elsewhere they are imported. */
+function useFileDrop(): DropZone {
+  const [zone, setZone] = useState<DropZone>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = () => {
+      clearTimeout(timer);
+      setZone(null);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      // Otherwise the browser would open the file and leave the app.
+      event.preventDefault();
+      const isDialogOpen = document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+      event.dataTransfer.dropEffect = isDialogOpen ? 'none' : 'copy';
+      if (isDialogOpen) return end();
+      const isNote = event.target instanceof Element && event.target.closest('[data-drop="note"]');
+      setZone(isNote ? 'note' : 'library');
+      // Browsers repeat this event all the time, but some don't say when it is over.
+      clearTimeout(timer);
+      timer = setTimeout(end, 1000);
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (event.relatedTarget === null) end();
+    };
+    const onDrop = (event: DragEvent) => {
+      end();
+      if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      void importDropped(event.dataTransfer);
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      end();
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+  return zone;
+}
+
+/** Lets the pointer through, or else nothing below it could be the target. */
+function DropHint({ text }: { text: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-1.5 z-10 flex items-end justify-center rounded-xl border-2 border-dashed border-pencil bg-wash pb-10">
+      <p className="rounded-full bg-pencil px-4 py-1.5 font-medium text-paper">{text}</p>
+    </div>
+  );
 }
 
 export function App() {
@@ -77,15 +114,15 @@ export function App() {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const paneRef = useRef<PaneHandle>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const { isDropping, dropProps, overlayProps } = useFileDrop();
+  const dropZone = useFileDrop();
 
   useEffect(() => {
     const search = () => {
-      const noteId = window.matchMedia(PHONE).matches ? null : currentRoute().noteId;
+      const itemId = window.matchMedia(PHONE).matches ? null : currentRoute().itemId;
       // The list may have been hidden. It has to be there at once, or else the first letters of
       // someone who types on would end up in the note.
       flushSync(() => {
-        navigate({ view: { type: 'all' }, noteId });
+        navigate({ view: { type: 'all' }, itemId });
         setPreferences({ showPanels: true });
       });
       searchRef.current?.focus();
@@ -106,15 +143,16 @@ export function App() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: closes on every navigation
   useEffect(() => setIsDrawerOpen(false), [route]);
 
-  const { noteId } = route;
+  const { itemId } = route;
   // Without a note there would be nothing left to look at.
-  const hasPanels = !noteId || (showPanels && !isPhone);
-  const hasNote = !isPhone || noteId !== null;
+  const hasPanels = !itemId || (showPanels && !isPhone);
+  const hasNote = !isPhone || itemId !== null;
   const ListFrame = hasNote ? 'div' : 'main';
 
   return (
     <Tooltip.Provider delay={500}>
-      <div className="app-frame flex h-full" {...dropProps}>
+      <div className="app-frame relative flex h-full">
+        {dropZone === 'library' && <DropHint text="Drop to import" />}
         {isWide && hasPanels && (
           <div className="w-60 shrink-0 border-r border-line print:hidden">
             <Sidebar />
@@ -130,8 +168,9 @@ export function App() {
           </ListFrame>
         )}
         {hasNote && (
-          <main className="min-w-0 grow">
-            <NotePane noteId={noteId} isPhone={isPhone} handleRef={paneRef} />
+          <main className="relative min-w-0 grow">
+            {dropZone === 'note' && <DropHint text="Drop to add to this note" />}
+            <NotePane itemId={itemId} isPhone={isPhone} handleRef={paneRef} />
           </main>
         )}
       </div>
@@ -147,17 +186,6 @@ export function App() {
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
-
-      {isDropping && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-paper/85 p-4"
-          {...overlayProps}
-        >
-          <p className="pointer-events-none rounded-xl border-2 border-dashed border-pencil px-10 py-8 text-base font-medium">
-            Drop to import as notes
-          </p>
-        </div>
-      )}
 
       <Dialogs />
       <Toaster

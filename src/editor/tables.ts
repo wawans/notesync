@@ -7,27 +7,31 @@ import {
   type Transaction,
 } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
+import type { Surroundings } from '@/markdown/embeds.ts';
 import { renderNodes } from '@/markdown/preview-dom.ts';
 import { frontMatterEnd } from './look.ts';
 import { isRevealed, revealField } from './reveal.ts';
+import { surroundings } from './surroundings.ts';
 import { cellsOf } from './table-commands.ts';
 
 class TableWidget extends WidgetType {
   readonly source: string;
+  readonly surroundings: Surroundings;
 
-  constructor(source: string) {
+  constructor(source: string, around: Surroundings) {
     super();
     this.source = source;
+    this.surroundings = around;
   }
 
   override eq(other: TableWidget) {
-    return other.source === this.source;
+    return other.source === this.source && other.surroundings === this.surroundings;
   }
 
   toDOM(view: EditorView) {
     const dom = document.createElement('div');
     dom.className = 'cm-table-widget prose';
-    dom.append(...renderNodes(this.source));
+    dom.append(...renderNodes(this.source, this.surroundings));
     dom.addEventListener('mousedown', (event) => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey) return;
       event.preventDefault();
@@ -70,7 +74,7 @@ function decorate(state: EditorState): DecorationSet {
     const from = state.doc.lineAt(node.from).from;
     const { to } = state.doc.lineAt(node.to);
     if (isRevealed(state, from, to)) continue;
-    const widget = new TableWidget(state.sliceDoc(from, to));
+    const widget = new TableWidget(state.sliceDoc(from, to), state.facet(surroundings));
     ranges.push(Decoration.replace({ widget, block: true }).range(from, to));
   }
   return Decoration.set(ranges);

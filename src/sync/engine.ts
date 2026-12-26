@@ -64,6 +64,7 @@ export interface SyncProgress {
 
 export interface SyncIssue {
   itemId: Id;
+  isNote: boolean;
   title: string;
   message: string;
 }
@@ -1224,7 +1225,9 @@ export class SyncEngine {
     if (!isAboutThisFile) throw error;
     this.#incomplete = true;
     if (itemId !== undefined && error.status !== 404) {
-      this.#report.issues.push({ itemId, title: displayTitle(title), message: error.message });
+      const isNote = this.#library.notes.has(itemId);
+      const { message } = error;
+      this.#report.issues.push({ itemId, isNote, title: displayTitle(title), message });
     }
   }
 
@@ -1245,7 +1248,7 @@ export class SyncEngine {
       throw error;
     }
     const title = displayTitle(this.#library.item(itemId)?.title ?? '');
-    const issue: SyncIssue = { itemId, title, message };
+    const issue: SyncIssue = { itemId, isNote: false, title, message };
     this.#refused.set(itemId, { issue, until: Date.now() + FILE_RETRY });
     this.#report.issues.push(issue);
   }

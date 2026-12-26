@@ -13,8 +13,10 @@ export interface Confirmation {
 export type DialogState =
   | { type: 'settings' }
   | { type: 'shortcuts' }
-  | { type: 'move-note'; id: Id }
+  | { type: 'move-item'; id: Id }
   | { type: 'move-folder'; id: Id }
+  | { type: 'rename-file'; id: Id }
+  | { type: 'picture'; id: Id }
   | ({ type: 'confirm'; answer: (result: ConfirmResult) => void } & Confirmation);
 
 export interface ConfirmResult {

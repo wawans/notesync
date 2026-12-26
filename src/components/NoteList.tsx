@@ -1,16 +1,16 @@
 import { ContextMenu } from '@base-ui/react/context-menu';
 import {
   ArrowDownUp,
-  Copy,
-  Download,
-  FolderInput,
+  File as FileIcon,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  type LucideIcon,
   Menu as MenuIcon,
-  Pin,
-  PinOff,
-  RotateCcw,
+  Music,
+  Plus,
   Search,
   SquarePen,
-  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -23,21 +23,15 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  createNote,
-  deleteForever,
-  downloadNote,
-  duplicateNote,
-  emptyTrash,
-  restoreNote,
-  trashNote,
-} from '@/app/actions.ts';
+import { addToLibrary, createNote, emptyTrash } from '@/app/actions.ts';
 import { openDialog } from '@/app/dialogs.ts';
+import { allTargets } from '@/app/links.ts';
+import { thumbnailOf } from '@/app/media.ts';
 import {
-  folderPath,
   formatDate,
   formatFullDate,
-  listNotes,
+  latestDate,
+  listItems,
   markHits,
   parseQuery,
   type Query,
@@ -46,59 +40,15 @@ import {
 import { type Sort, setPreferences, usePreferences } from '@/app/preferences.ts';
 import { hrefOf, navigate, type Route, type View } from '@/app/route.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
+import { describeFile, kindOf, type MediaKind } from '@/library/media.ts';
 import { displayTitle } from '@/library/names.ts';
-import { type Id, isItemDirty, type Note } from '@/library/types.ts';
+import { folderPath } from '@/library/places.ts';
+import { type Attachment, type Id, type Item, isAttachment, isItemDirty } from '@/library/types.ts';
+import { itemEntries } from './entries.ts';
+import { FileInput } from './FileInput.tsx';
 import { OnlyHereCard } from './OnlyHereCard.tsx';
 import { dragProps } from './Sidebar.tsx';
-import {
-  ActionMenu,
-  Button,
-  cx,
-  IconButton,
-  MenuEntries,
-  type MenuEntry,
-  menuPopupClass,
-} from './ui.tsx';
-
-/** Everything that can be done with a note. The open note has its own button for pinning. */
-export function noteEntries(note: Note, extra?: MenuEntry): MenuEntry[] {
-  const { library } = getServices();
-  if (note.trashedAt !== null) {
-    return [
-      { label: 'Restore', icon: RotateCcw, onSelect: () => restoreNote(note.id) },
-      null,
-      {
-        label: 'Delete forever',
-        icon: Trash2,
-        isDanger: true,
-        onSelect: () => void deleteForever(note.id),
-      },
-    ];
-  }
-  const pin: MenuEntry = {
-    label: note.pinned ? 'Unpin' : 'Pin to the top',
-    icon: note.pinned ? PinOff : Pin,
-    onSelect: () => library.setPinned(note.id, !note.pinned),
-  };
-  return [
-    ...(extra ? [] : [pin]),
-    {
-      label: 'Move to…',
-      icon: FolderInput,
-      onSelect: () => openDialog({ type: 'move-note', id: note.id }),
-    },
-    { label: 'Duplicate', icon: Copy, onSelect: () => duplicateNote(note.id) },
-    { label: 'Download', icon: Download, onSelect: () => downloadNote(note) },
-    ...(extra ? [extra] : []),
-    null,
-    {
-      label: 'Move to trash',
-      icon: Trash2,
-      isDanger: true,
-      onSelect: () => trashNote(note.id),
-    },
-  ];
-}
+import { ActionMenu, Button, cx, IconButton, MenuEntries, menuPopupClass } from './ui.tsx';
 
 function Marked({ text, query }: { text: string; query: Query | null }) {
   return markHits(text, query).map(({ text: piece, isHit }, index) =>
@@ -113,70 +63,132 @@ function Marked({ text, query }: { text: string; query: Query | null }) {
   );
 }
 
-interface ItemProps {
-  note: Note;
+const ICONS: Record<MediaKind, LucideIcon> = {
+  picture: ImageIcon,
+  sound: Music,
+  video: Film,
+  pdf: FileText,
+  text: FileText,
+  other: FileIcon,
+};
+
+/** The picture itself, or a sign for the kind of file. */
+function Thumbnail({ file }: { file: Attachment }) {
+  const { library } = getServices();
+  const [url, setUrl] = useState('');
+  const kind = kindOf(file);
+  const canShow = kind === 'picture' && library.hasData(file);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the MD5 says when it is another picture
+  useEffect(() => {
+    if (!canShow) return;
+    let isCurrent = true;
+    thumbnailOf(file).then(
+      (next) => isCurrent && setUrl(next),
+      () => {},
+    );
+    return () => {
+      isCurrent = false;
+    };
+  }, [file.md5, canShow]);
+  const Icon = ICONS[kind];
+  return (
+    <span className="mt-0.5 flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-md border border-line bg-paper text-faint">
+      {url && canShow ? (
+        <img src={url} alt="" className="size-full object-cover" />
+      ) : (
+        <Icon size={18} strokeWidth={1.7} aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
+interface RowProps {
+  item: Item;
   view: View;
   query: Query | null;
   isActive: boolean;
   /** Changed here, but not in Drive yet. */
   isPending: boolean;
+  /** Whether nothing shows it or links to it. Only known for files. */
+  isUnused: boolean;
   path: string;
 }
 
-const Item = memo(function Item({ note, view, query, isActive, isPending, path }: ItemProps) {
-  const at = note.trashedAt ?? note.updatedAt;
-  const snippet = snippetOf(note, query);
+const Row = memo(function Row(props: RowProps) {
+  const { item, view, query, isActive, isPending, isUnused, path } = props;
+  const isFile = isAttachment(item);
+  const at = item.trashedAt ?? latestDate(item);
+  const text = isFile ? describeFile(item) : snippetOf(item, query);
   return (
     <li
-      data-note={note.id}
-      className="[contain-intrinsic-size:auto_5.25rem] [content-visibility:auto]"
+      data-item={item.id}
+      className={cx(
+        '[content-visibility:auto]',
+        isFile ? '[contain-intrinsic-size:auto_4.75rem]' : '[contain-intrinsic-size:auto_5.25rem]',
+      )}
     >
       <a
-        href={hrefOf({ view, noteId: note.id })}
+        href={hrefOf({ view, itemId: item.id })}
         aria-current={isActive ? 'true' : undefined}
         className={cx(
-          'mx-2 my-px block rounded-lg px-3 py-2.5 -outline-offset-2',
+          'mx-2 my-px flex gap-3 rounded-lg px-3 py-2.5 -outline-offset-2',
           isActive ? 'bg-wash-strong' : 'hover:bg-wash',
         )}
-        {...dragProps({ type: 'note', id: note.id })}
+        {...dragProps({ type: 'item', id: item.id })}
       >
-        <span className="flex items-baseline gap-1.5">
-          {note.pinned && (
-            <span role="img" aria-label="Pinned" className="font-mono text-mark">
-              *
+        {isFile && <Thumbnail file={item} />}
+        <span className="min-w-0 grow">
+          <span className="flex items-baseline gap-1.5">
+            {!isFile && item.pinned && (
+              <span role="img" aria-label="Pinned" className="font-mono text-mark">
+                *
+              </span>
+            )}
+            <span
+              className={cx(
+                'min-w-0 grow truncate',
+                isFile ? 'font-medium' : 'font-semibold',
+                item.title.trim() ? 'text-ink' : isActive ? 'text-soft' : 'text-faint',
+              )}
+            >
+              <Marked text={displayTitle(item.title)} query={query} />
+            </span>
+            {isPending && (
+              <span
+                role="img"
+                aria-label="Not in Google Drive yet"
+                title="Not in Google Drive yet"
+                className="size-1.5 shrink-0 self-center rounded-full border border-pencil"
+              />
+            )}
+          </span>
+          {text && (
+            <span
+              className={cx(
+                'text-[0.8125rem] leading-[1.42] text-soft',
+                isFile ? 'block truncate' : 'mt-0.5 line-clamp-2',
+              )}
+            >
+              {isFile ? text : <Marked text={text} query={query} />}
             </span>
           )}
           <span
             className={cx(
-              'min-w-0 grow truncate font-semibold',
-              note.title.trim() ? 'text-ink' : isActive ? 'text-soft' : 'text-faint',
+              'flex gap-2 text-xs',
+              !isFile && 'mt-1',
+              isActive ? 'text-soft' : 'text-faint',
             )}
           >
-            <Marked text={displayTitle(note.title)} query={query} />
+            <time
+              dateTime={new Date(at).toISOString()}
+              title={formatFullDate(at)}
+              className="shrink-0"
+            >
+              {formatDate(at)}
+            </time>
+            {isUnused && <span className="shrink-0">Not used</span>}
+            {path && <span className="truncate">{path}</span>}
           </span>
-          {isPending && (
-            <span
-              role="img"
-              aria-label="Not in Google Drive yet"
-              title="Not in Google Drive yet"
-              className="size-1.5 shrink-0 self-center rounded-full border border-pencil"
-            />
-          )}
-        </span>
-        {snippet && (
-          <span className="mt-0.5 line-clamp-2 text-[0.8125rem] leading-[1.42] text-soft">
-            <Marked text={snippet} query={query} />
-          </span>
-        )}
-        <span className={cx('mt-1 flex gap-2 text-xs', isActive ? 'text-soft' : 'text-faint')}>
-          <time
-            dateTime={new Date(at).toISOString()}
-            title={formatFullDate(at)}
-            className="shrink-0"
-          >
-            {formatDate(at)}
-          </time>
-          {path && <span className="truncate">{path}</span>}
         </span>
       </a>
     </li>
@@ -189,7 +201,7 @@ const SORT_NAMES: Record<Sort, string> = {
   title: 'Title',
 };
 
-/** How many notes are added to the list at a time while scrolling. */
+/** How many entries are added to the list at a time while scrolling. */
 const PAGE = 120;
 
 function useViewName(view: View): string {
@@ -197,6 +209,8 @@ function useViewName(view: View): string {
   switch (view.type) {
     case 'pinned':
       return 'Pinned';
+    case 'files':
+      return 'Files';
     case 'trash':
       return 'Trash';
     case 'tag':
@@ -217,7 +231,7 @@ function EmptyList({ view, query }: { view: View; query: string }) {
         {view.type !== 'all' && (
           <Button
             className="mt-4"
-            onClick={() => navigate({ view: { type: 'all' }, noteId: null })}
+            onClick={() => navigate({ view: { type: 'all' }, itemId: null })}
           >
             Search all notes
           </Button>
@@ -228,6 +242,7 @@ function EmptyList({ view, query }: { view: View; query: string }) {
   const text = {
     all: 'No notes yet.',
     pinned: 'Pin the notes you need often, and they stay here.',
+    files: 'Paste or drop a picture into a note, and it shows up here.',
     trash: 'The trash is empty.',
     folder: 'This folder is empty.',
     tag: 'No notes with this tag.',
@@ -235,7 +250,7 @@ function EmptyList({ view, query }: { view: View; query: string }) {
   return (
     <div className="px-5 py-10 text-center text-soft">
       <p>{text}</p>
-      {view.type !== 'trash' && view.type !== 'pinned' && (
+      {['all', 'folder', 'tag'].includes(view.type) && (
         <Button look="primary" className="mt-4" onClick={() => createNote(view)}>
           New note
         </Button>
@@ -257,7 +272,7 @@ function EmptyList({ view, query }: { view: View; query: string }) {
 }
 
 export function NoteList({
-  route: { view, noteId },
+  route: { view, itemId },
   searchRef,
   onOpenSidebar,
 }: {
@@ -267,17 +282,18 @@ export function NoteList({
   onOpenSidebar?: () => void;
 }) {
   const { library } = getServices();
-  const { notes, folders } = useLibrary();
+  const { notes, files, folders } = useLibrary();
   const { sort } = usePreferences();
   const { phase } = useSync();
   const [search, setSearch] = useState('');
   const query = useDeferredValue(search.trim());
   const [limit, setLimit] = useState(PAGE);
   const [target, setTarget] = useState<Id | null>(null);
+  const filesRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const name = useViewName(view);
-  const viewKey = hrefOf({ view, noteId: null });
+  const viewKey = hrefOf({ view, itemId: null });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another view starts from its top
   useEffect(() => {
@@ -287,7 +303,16 @@ export function NoteList({
 
   const parsed = useMemo(() => parseQuery(query), [query]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `viewKey` stands for `view`
-  const found = useMemo(() => listNotes(notes, view, sort, parsed), [notes, viewKey, sort, parsed]);
+  const found = useMemo(
+    () => listItems([...notes, ...files], view, sort, parsed),
+    [notes, files, viewKey, sort, parsed],
+  );
+  const isFiles = view.type === 'files';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: any note or folder can change it
+  const used = useMemo(
+    () => (isFiles ? allTargets(library) : null),
+    [isFiles, notes, files, folders],
+  );
   const paths = useMemo(() => {
     const names = new Map<Id, string>();
     for (const { id } of folders) names.set(id, folderPath(library.folders, id).join(' / '));
@@ -309,7 +334,7 @@ export function NoteList({
 
   const isSyncing = phase !== 'unavailable' && phase !== 'disconnected' && phase !== 'starting';
   const isTrash = view.type === 'trash';
-  const targetNote = target ? library.notes.get(target) : undefined;
+  const targetItem = target ? library.item(target) : undefined;
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -342,13 +367,23 @@ export function NoteList({
               }))}
               trigger={<IconButton label="Sort by" icon={ArrowDownUp} />}
             />
-            <IconButton
-              label="New note"
-              icon={SquarePen}
-              shortcut="Alt-n"
-              onClick={() => createNote(view)}
-              className="text-pencil"
-            />
+            {isFiles ? (
+              <IconButton
+                label="Add files"
+                icon={Plus}
+                onClick={() => filesRef.current?.click()}
+                className="text-pencil"
+              />
+            ) : (
+              <IconButton
+                label="New note"
+                icon={SquarePen}
+                shortcut="Alt-n"
+                onClick={() => createNote(view)}
+                className="text-pencil"
+              />
+            )}
+            <FileInput inputRef={filesRef} onPick={(picked) => void addToLibrary(picked)} />
           </>
         )}
       </header>
@@ -374,7 +409,7 @@ export function NoteList({
                 event.stopPropagation();
                 setSearch('');
               }
-              if (event.key === 'Enter' && found[0]) navigate({ view, noteId: found[0].id });
+              if (event.key === 'Enter' && found[0]) navigate({ view, itemId: found[0].id });
             }}
             className="h-8 w-full rounded-md border border-line bg-paper px-8 text-[0.8125rem] outline-none placeholder:truncate focus:border-pencil pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
           />
@@ -395,27 +430,28 @@ export function NoteList({
         <div ref={listRef} className="min-h-0 grow overflow-y-auto pb-20">
           {isTrash && found.length > 0 && (
             <p className="px-5 pb-2 text-[0.8125rem] text-faint">
-              Notes are deleted for good after 30 days.
+              Everything here is deleted for good after 30 days.
             </p>
           )}
           <ContextMenu.Root
             onOpenChange={(isOpen, { event }) => {
               if (!isOpen) return;
-              const item = (event.target as Element).closest<HTMLElement>('[data-note]');
-              setTarget(item?.dataset.note ?? null);
+              const row = (event.target as Element).closest<HTMLElement>('[data-item]');
+              setTarget(row?.dataset.item ?? null);
             }}
           >
             <ContextMenu.Trigger render={<ul />}>
-              {found.slice(0, limit).map((note) => (
-                <Item
-                  key={note.id}
-                  note={note}
+              {found.slice(0, limit).map((item) => (
+                <Row
+                  key={item.id}
+                  item={item}
                   view={view}
                   query={parsed}
-                  isActive={note.id === noteId}
-                  isPending={isSyncing && isItemDirty(note)}
+                  isActive={item.id === itemId}
+                  isPending={isSyncing && isItemDirty(item)}
+                  isUnused={used !== null && !used.has(item.id)}
                   path={
-                    view.type !== 'folder' && note.folderId ? (paths.get(note.folderId) ?? '') : ''
+                    view.type !== 'folder' && item.folderId ? (paths.get(item.folderId) ?? '') : ''
                   }
                 />
               ))}
@@ -425,8 +461,8 @@ export function NoteList({
                 <ContextMenu.Popup className={menuPopupClass}>
                   <MenuEntries
                     entries={
-                      targetNote
-                        ? noteEntries(targetNote)
+                      targetItem
+                        ? itemEntries(targetItem)
                         : [{ label: 'New note', icon: SquarePen, onSelect: () => createNote(view) }]
                     }
                   />
@@ -437,7 +473,7 @@ export function NoteList({
           {hasMore && <div ref={endRef} className="h-px" />}
           {found.length === 0 && <EmptyList view={view} query={query} />}
           <p className="sr-only" aria-live="polite">
-            {query && `${found.length} notes found`}
+            {query && `${found.length} found`}
           </p>
         </div>
       </div>

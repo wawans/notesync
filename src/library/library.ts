@@ -3,6 +3,7 @@ import { mergeText } from '../sync/merge.ts';
 import { Connection, isDiskFull } from './db.ts';
 import { newId } from './ids.ts';
 import { attachmentTitle, cleanTitle } from './names.ts';
+import { Places } from './places.ts';
 import {
   type Attachment,
   type Folder,
@@ -116,6 +117,8 @@ export interface FileInit {
   title: string;
   type: string;
   data: ArrayBuffer;
+  /** Only if it is known already. */
+  md5?: string;
   folderId?: Id | null;
   createdAt?: number;
   updatedAt?: number;
@@ -147,6 +150,8 @@ export class Library {
   readonly #data = new Set<string>();
   readonly #listeners = new Set<() => void>();
   #snapshot: LibrarySnapshot | null = null;
+  #places: Places | null = null;
+  #arePlacesChecked = false;
   #saveError: string | null = null;
   #depth = 0;
   #changed = false;
@@ -227,6 +232,15 @@ export class Library {
     return this.#notes.rows.get(id) ?? this.#files.rows.get(id);
   }
 
+  /** Where everything is. Stays the same object until something is somewhere else. */
+  get places(): Places {
+    if (!this.#places || !this.#arePlacesChecked) {
+      this.#places = Places.of(this.#folders.rows, this.items(), this.#places);
+      this.#arePlacesChecked = true;
+    }
+    return this.#places;
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -259,11 +273,16 @@ export class Library {
     }
   }
 
+  #touch(): void {
+    this.#changed = true;
+    this.#arePlacesChecked = false;
+  }
+
   putItem(item: Item): void {
     this.transact(() => {
       if (isAttachment(item)) this.#files.put(item);
       else this.#notes.put(item);
-      this.#changed = true;
+      this.#touch();
     });
   }
 
@@ -272,21 +291,21 @@ export class Library {
       if (this.#notes.rows.has(id)) this.#texts.set(id, null);
       this.#notes.remove(id);
       this.#files.remove(id);
-      this.#changed = true;
+      this.#touch();
     });
   }
 
   putFolder(folder: Folder): void {
     this.transact(() => {
       this.#folders.put(folder);
-      this.#changed = true;
+      this.#touch();
     });
   }
 
   removeFolder(id: Id): void {
     this.transact(() => {
       this.#folders.remove(id);
-      this.#changed = true;
+      this.#touch();
     });
   }
 
@@ -299,7 +318,7 @@ export class Library {
   putSyncedText(text: SyncedText): void {
     this.transact(() => {
       this.#texts.set(text.id, text);
-      this.#changed = true;
+      this.#touch();
     });
   }
 
@@ -349,13 +368,14 @@ export class Library {
   async addFiles(incoming: readonly FileInit[]): Promise<Attachment[]> {
     const now = Date.now();
     const files: Attachment[] = [];
-    for (const { title, type, data, folderId = null, createdAt, updatedAt } of incoming) {
+    for (const init of incoming) {
+      const { title, type, data, md5, folderId = null, createdAt, updatedAt } = init;
       files.push({
         id: newId(),
         title: attachmentTitle(title),
         type,
         size: data.byteLength,
-        md5: await md5OfFile(new Uint8Array(data)),
+        md5: md5 ?? (await md5OfFile(new Uint8Array(data))),
         uploadAddress: null,
         folderId,
         pinned: false,
@@ -419,10 +439,10 @@ export class Library {
     if (item) this.putItem({ ...item, ...patch });
   }
 
-  setContent(id: Id, content: string): void {
+  setContent(id: Id, content: string, updatedAt = Date.now()): void {
     const note = this.#notes.rows.get(id);
     if (!note || note.content === content) return;
-    this.putItem({ ...note, content, rev: newId(), updatedAt: Date.now() });
+    this.putItem({ ...note, content, rev: newId(), updatedAt });
   }
 
   setTitle(id: Id, title: string): void {
@@ -711,6 +731,7 @@ export class Library {
 
   #emit(): void {
     this.#snapshot = null;
+    this.#arePlacesChecked = false;
     for (const listener of this.#listeners) listener();
   }
 }

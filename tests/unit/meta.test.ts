@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { noteMeta, plainText, splitFrontMatter, textStats, toggleTask } from '@/markdown/meta.ts';
+import { noteMeta, plainText, textStats, toggleTask } from '@/markdown/meta.ts';
+import { splitFrontMatter } from '@/markdown/source.ts';
 
 let count = 0;
 const meta = (content: string, title = 'Title') => noteMeta({ id: `n${count++}`, title, content });

@@ -159,7 +159,7 @@ function DriveSection() {
 
       {issues.length > 0 && (
         <div className="rounded-md bg-red-wash px-3 py-2">
-          <p className="font-medium">Google Drive refused these notes:</p>
+          <p className="font-medium">Google Drive did not accept:</p>
           <ul className="mt-1 space-y-1 text-[0.8125rem]">
             {issues.map((issue) => (
               <li key={issue.itemId}>
@@ -168,7 +168,7 @@ function DriveSection() {
                   className="text-pencil underline underline-offset-2"
                   onClick={() => {
                     closeDialog();
-                    navigate({ view: { type: 'all' }, noteId: issue.itemId });
+                    navigate({ view: { type: 'all' }, itemId: issue.itemId });
                   }}
                 >
                   {displayTitle(issue.title)}

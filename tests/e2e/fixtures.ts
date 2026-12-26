@@ -116,7 +116,7 @@ export class Device {
   }
 
   get list(): Locator {
-    return this.page.locator('[data-note]');
+    return this.page.locator('[data-item]');
   }
 
   get sidebar(): Locator {
@@ -136,7 +136,7 @@ export class Device {
   }
 
   get preview(): Locator {
-    return this.page.locator('.prose:not(.cm-table-widget)');
+    return this.page.locator('.prose:not(.cm-table-widget, .embed-text)');
   }
 
   async view(name: 'Visual' | 'Markdown' | 'Split' | 'Preview'): Promise<void> {
@@ -162,9 +162,56 @@ export class Device {
     }, text);
   }
 
+  /** Pastes or drops files into the text. They are dropped where the pointer would be. */
+  async addFiles(
+    type: 'paste' | 'drop',
+    files: readonly { name: string; type: string; data: Uint8Array }[],
+    { target = this.text, text = '' }: { target?: Locator; text?: string } = {},
+  ): Promise<void> {
+    const encoded = files.map(({ data, ...rest }) => ({
+      ...rest,
+      data: Buffer.from(data).toString('base64'),
+    }));
+    await target.evaluate(
+      (element, [kind, list, plain]) => {
+        const transfer = new DataTransfer();
+        const fill = (data: DataTransfer | null) => {
+          for (const file of list) {
+            const bytes = Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0));
+            data?.items.add(new File([bytes], file.name, { type: file.type }));
+          }
+          if (plain) data?.setData('text/plain', plain);
+        };
+        const options = { bubbles: true, cancelable: true };
+        if (kind === 'paste') {
+          const event = new ClipboardEvent('paste', { clipboardData: transfer, ...options });
+          fill(event.clipboardData);
+          element.dispatchEvent(event);
+          return;
+        }
+        fill(transfer);
+        const { left, top } = element.getBoundingClientRect();
+        const at = { clientX: left + 5, clientY: top + 5, dataTransfer: transfer, ...options };
+        element.dispatchEvent(new DragEvent('dragover', at));
+        element.dispatchEvent(new DragEvent('drop', at));
+      },
+      [type, encoded, text] as const,
+    );
+  }
+
   async openNote(title: string): Promise<void> {
-    await this.list.filter({ hasText: title }).getByRole('link').click();
-    await expect(this.title).toHaveValue(title);
+    const named = this.page.getByText(title, { exact: true });
+    await this.list.filter({ has: named }).getByRole('link').click();
+    const heading = this.page.locator('.note-title:visible').first();
+    const read = (element: Element) =>
+      element instanceof HTMLTextAreaElement ? element.value : element.textContent;
+    await expect.poll(() => heading.evaluate(read)).toBe(title);
+  }
+
+  /** Changes the list to what one of the entries in the sidebar shows. */
+  async openView(name: 'All notes' | 'Files' | 'Trash'): Promise<void> {
+    await this.sidebar.getByRole('link', { name: new RegExp(`^${name}`) }).click();
+    await expect(this.page.getByRole('region', { name, exact: true })).toBeVisible();
   }
 
   /** The text of the open note, exactly as it is stored. */

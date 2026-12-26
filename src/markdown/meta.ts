@@ -1,10 +1,8 @@
 import type { Id, Note } from '../library/types.ts';
+import { withoutWikiLinks } from './links.ts';
+import { FENCE, splitFrontMatter, withoutCode, withoutComments } from './source.ts';
 
-const FRONT_MATTER = /^---[ \t]*\n([\s\S]*?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/;
 const TAG = /#([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_/-]*[\p{L}\p{M}\p{N}_])?)/uy;
-/** The first line of a code block, which can be behind the marks of quotes and lists. */
-export const FENCE = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*(`{3,}(?=[^`\n]*$)|~{3,})/m;
-const FENCE_END = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
 const FENCES = new RegExp(`${FENCE.source}.*$`, 'gm');
 export const TASK_LINE = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\](?=\s|$))/;
 
@@ -13,17 +11,6 @@ export interface NoteMeta {
   tags: string[];
   /** Plain text for the note list. */
   snippet: string;
-}
-
-/** Splits off a YAML block at the very top. `lines` tells how many lines it took up. */
-export function splitFrontMatter(content: string): { data: string; body: string; lines: number } {
-  const match = FRONT_MATTER.exec(content);
-  if (!match) return { data: '', body: content, lines: 0 };
-  return {
-    data: match[1] ?? '',
-    body: content.slice(match[0].length),
-    lines: match[0].split('\n').length - 1,
-  };
 }
 
 /** Understands `tags: a, b`, `tags: [a, b]` and a list with one tag per line. */
@@ -58,20 +45,12 @@ export function tagAt(text: string, pos: number): string | null {
 }
 
 function inlineTags(body: string): string[] {
+  if (!body.includes('#')) return [];
+  const text = withoutWikiLinks(withoutCode(body));
   const tags: string[] = [];
-  let fence = '';
-  for (const line of body.split('\n')) {
-    if (fence) {
-      if (FENCE_END.exec(line)?.[1]?.startsWith(fence)) fence = '';
-      continue;
-    }
-    fence = FENCE.exec(line)?.[1] ?? '';
-    if (fence || !line.includes('#')) continue;
-    const text = line.replace(/(`{1,20}).*?\1/g, ' ');
-    for (let pos = text.indexOf('#'); pos >= 0; pos = text.indexOf('#', pos + 1)) {
-      const tag = tagAt(text, pos);
-      if (tag) tags.push(tag);
-    }
+  for (let pos = text.indexOf('#'); pos >= 0; pos = text.indexOf('#', pos + 1)) {
+    const tag = tagAt(text, pos);
+    if (tag) tags.push(tag);
   }
   return tags;
 }
@@ -90,9 +69,9 @@ function unique(tags: string[]): string[] {
  * look at the same characters again and again, or a long line of dashes could stop the app.
  */
 export function plainText(markdown: string): string {
-  return markdown
+  return withoutWikiLinks(withoutComments(markdown))
     .replace(FENCES, '')
-    .replace(/<\/?[a-z][^<>]*>|<!--[\s\S]{0,2000}?-->/gi, '')
+    .replace(/<\/?[a-z][^<>]*>/gi, '')
     .replace(/!\[([^[\]]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
     .replace(/\[([^[\]]+)\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^[\]]*\])/g, '$1')
     .replace(/^(?=[^\n-]*-)[ \t:|-]+$/gm, '')

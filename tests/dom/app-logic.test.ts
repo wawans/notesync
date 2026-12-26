@@ -1,13 +1,12 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { findTarget } from '@/app/media.ts';
 import {
   buildFolderTree,
   countTags,
-  findByPath,
-  folderPath,
   formatDate,
-  listNotes,
+  listItems,
   markHits,
   parseQuery,
   snippetOf,
@@ -18,8 +17,9 @@ import { forgetsAfterAWeek, notesOnlyHere, remindLater } from '@/app/reminder.ts
 import { hrefOf, parseRoute, type Route } from '@/app/route.ts';
 import { buildArchive, importNotes, readFiles } from '@/app/transfer.ts';
 import { addWelcomeNote } from '@/app/welcome.ts';
-import { Library } from '@/library/library.ts';
-import type { SyncedItem } from '@/library/types.ts';
+import { type FileInit, Library } from '@/library/library.ts';
+import { folderPath } from '@/library/places.ts';
+import { isAttachment, type SyncedItem } from '@/library/types.ts';
 
 let library: Library;
 
@@ -30,28 +30,37 @@ beforeEach(async () => {
 
 const add = (title: string, content = '', rest: Parameters<Library['createNote']>[0] = {}) =>
   library.createNote({ title, content, ...rest });
-const titles = (view: Parameters<typeof listNotes>[1], query = '') =>
-  listNotes(library.getSnapshot().notes, view, 'title', parseQuery(query)).map(
-    (note) => note.title,
+const addFile = async (title: string, rest: Partial<FileInit> = {}) => {
+  const data = strToU8(title).buffer as ArrayBuffer;
+  const [file] = await library.addFiles([{ title, type: '', data, ...rest }]);
+  if (!file) throw new Error('No file was added');
+  return file;
+};
+const titles = (view: Parameters<typeof listItems>[1], query = '') => {
+  const { notes, files } = library.getSnapshot();
+  return listItems([...notes, ...files], view, 'title', parseQuery(query)).map(
+    ({ title }) => title,
   );
+};
 
 describe('routes', () => {
   it.each<Route>([
-    { view: { type: 'all' }, noteId: null },
-    { view: { type: 'all' }, noteId: 'n1' },
-    { view: { type: 'pinned' }, noteId: 'n1' },
-    { view: { type: 'trash' }, noteId: null },
-    { view: { type: 'folder', id: 'f1' }, noteId: 'n1' },
-    { view: { type: 'tag', tag: 'work/größe' }, noteId: 'n1' },
-    { view: { type: 'tag', tag: 'note' }, noteId: null },
-    { view: { type: 'tag', tag: 'note' }, noteId: 'note' },
+    { view: { type: 'all' }, itemId: null },
+    { view: { type: 'all' }, itemId: 'n1' },
+    { view: { type: 'pinned' }, itemId: 'n1' },
+    { view: { type: 'trash' }, itemId: null },
+    { view: { type: 'files' }, itemId: 'f1' },
+    { view: { type: 'folder', id: 'f1' }, itemId: 'n1' },
+    { view: { type: 'tag', tag: 'work/größe' }, itemId: 'n1' },
+    { view: { type: 'tag', tag: 'note' }, itemId: null },
+    { view: { type: 'tag', tag: 'note' }, itemId: 'note' },
   ])('survive the address bar: %j', (route) => {
     expect(parseRoute(hrefOf(route))).toEqual(route);
   });
 
   it('fall back to all notes', () => {
     for (const hash of ['', '#', '#/', '#/nonsense', '#/folder', '#/tag/%E0%A4%A']) {
-      expect(parseRoute(hash).noteId).toBeNull();
+      expect(parseRoute(hash).itemId).toBeNull();
     }
     expect(parseRoute('#/nonsense').view).toEqual({ type: 'all' });
   });
@@ -166,6 +175,44 @@ describe('lists', () => {
       { tag: 'One', count: 2 },
       { tag: 'two', count: 1 },
     ]);
+  });
+});
+
+describe('files', () => {
+  it('are listed below the notes of their folder, and in a view of their own', async () => {
+    const folder = library.createFolder('Work');
+    add('Zebra', '', { folderId: folder.id });
+    await addFile('ant.png', { folderId: folder.id });
+    await addFile('bee.pdf');
+    expect(titles({ type: 'folder', id: folder.id })).toEqual(['Zebra', 'ant.png']);
+    expect(titles({ type: 'files' })).toEqual(['ant.png', 'bee.pdf']);
+    expect(titles({ type: 'all' })).toEqual(['Zebra']);
+    const { folders, notes, files } = library.getSnapshot();
+    expect(buildFolderTree(folders, [...notes, ...files])[0]?.count).toBe(2);
+  });
+
+  it('are found by their name when someone searches everywhere', async () => {
+    add('A trip', 'with a photo');
+    await addFile('photo.jpg');
+    expect(titles({ type: 'all' }, 'photo')).toEqual(['A trip', 'photo.jpg']);
+    expect(titles({ type: 'pinned' }, 'photo')).toEqual([]);
+  });
+
+  it('share the trash with the notes, what was deleted last at the top', async () => {
+    const file = await addFile('photo.jpg');
+    library.putItem({ ...file, trashedAt: 2 });
+    library.putItem({ ...add('First'), trashedAt: 1 });
+    library.putItem({ ...add('Last'), trashedAt: 3 });
+    expect(titles({ type: 'trash' })).toEqual(['Last', 'photo.jpg', 'First']);
+    expect(titles({ type: 'files' })).toEqual([]);
+  });
+
+  it('are sorted by when they were added, not by how old they are', async () => {
+    await addFile('old.jpg', { createdAt: 30, updatedAt: 10 });
+    await addFile('new.jpg', { createdAt: 20, updatedAt: 20 });
+    const { files } = library.getSnapshot();
+    const names = listItems(files, { type: 'files' }, 'updated').map(({ title }) => title);
+    expect(names).toEqual(['old.jpg', 'new.jpg']);
   });
 });
 
@@ -320,8 +367,10 @@ describe('import and export', () => {
 });
 
 describe('links between notes', () => {
-  const find = (path: string, from: string | null = null) =>
-    findByPath(library.notes, library.folders, from, path)?.content;
+  const find = (path: string, from: string | null = null) => {
+    const item = findTarget(library, path, from);
+    return item && !isAttachment(item) ? item.content : undefined;
+  };
 
   it('follows relative paths, like other Markdown apps', () => {
     const work = library.createFolder('Work');
@@ -338,13 +387,15 @@ describe('links between notes', () => {
     expect(find('Todo.md#part', work.id)).toBe('work');
   });
 
-  it('finds a note that was moved, as long as its name is unique', () => {
+  it('finds a note that was moved, or the closest one with that name', () => {
     const work = library.createFolder('Work');
+    const clients = library.createFolder('Clients', work.id);
     add('Unique', 'here', { folderId: work.id });
     expect(find('Unique.md')).toBe('here');
-    add('Twice', 'a', { folderId: work.id });
+    add('Twice', 'a', { folderId: clients.id });
     add('Twice', 'b', { folderId: library.createFolder('Home').id });
-    expect(find('Twice.md')).toBeUndefined();
+    expect(find('Twice.md')).toBe('b');
+    expect(find('Twice.md', work.id)).toBe('a');
   });
 
   it('ignores the trash and survives broken addresses', () => {

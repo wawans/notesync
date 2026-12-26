@@ -9,12 +9,14 @@ import {
   type ViewUpdate,
 } from '@codemirror/view';
 import type { SyntaxNodeRef } from '@lezer/common';
+import { decodeAddress, wikiAddress, wikiLinkAt } from '@/markdown/links.ts';
 import { addressOf, plainAddress } from './links.ts';
 import { frontMatterEnd, type Look, readLook } from './look.ts';
 import { isRevealed, revealField } from './reveal.ts';
+import { isDead, libraryChanged, surroundings } from './surroundings.ts';
 import { tables } from './tables.ts';
 import { visualKeys } from './visual-keys.ts';
-import { BulletWidget, CheckboxWidget, ImageWidget, RuleWidget } from './widgets.ts';
+import { BulletWidget, CheckboxWidget, EmbedWidget, RuleWidget } from './widgets.ts';
 
 const hidden = Decoration.replace({});
 
@@ -79,6 +81,7 @@ function decorateInline(
   ranges: Range<Decoration>[],
 ): void {
   const skipped = frontMatterEnd(state.doc);
+  const source = state.facet(surroundings);
   const hide = (start: number, end: number) => {
     // Replacing a line break is not allowed here, and it would look odd anyway.
     if (end > start && state.doc.lineAt(start).to >= end) ranges.push(hidden.range(start, end));
@@ -87,6 +90,20 @@ function decorateInline(
     if (end <= start) return;
     const attributes = title ? { title } : undefined;
     ranges.push(Decoration.mark({ class: className, attributes }).range(start, end));
+  };
+  const link = (address: string, start: number, end: number) => {
+    const isMissing = isDead(address, source);
+    const title = isMissing ? 'There is no such note or file' : decodeAddress(address);
+    mark(isMissing ? 'cm-link missing' : 'cm-link', start, end, title);
+  };
+  const embed = (node: SyntaxNodeRef, address: string, text: string) => {
+    const widget = new EmbedWidget(address, text, source);
+    const isOnOneLine = state.doc.lineAt(node.from).to >= node.to;
+    if (isShown(node) || !isOnOneLine) {
+      ranges.push(Decoration.widget({ widget, side: 1 }).range(node.to));
+    } else {
+      ranges.push(Decoration.replace({ widget }).range(node.from, node.to));
+    }
   };
   // Inside of something that shows its marks, everything does.
   let shownUntil = -1;
@@ -127,7 +144,7 @@ function decorateInline(
           if (href === null) return;
           const [open, close] = node.node.getChildren('LinkMark');
           if (!open || !close || open.to === close.from) return;
-          mark('cm-link', open.to, close.from, href);
+          link(href, open.to, close.from);
           if (isShown(node)) return;
           hide(open.from, open.to);
           hide(close.from, node.to);
@@ -137,12 +154,22 @@ function decorateInline(
           const href = addressOf(state, node.node);
           if (href === null) return;
           const alt = /^!\[([^\]]*)\]/.exec(state.sliceDoc(node.from, node.to))?.[1] ?? '';
-          const widget = new ImageWidget(href, alt);
-          const isOnOneLine = state.doc.lineAt(node.from).to >= node.to;
-          if (isShown(node) || !isOnOneLine) {
-            ranges.push(Decoration.widget({ widget, side: 1 }).range(node.to));
-          } else {
-            ranges.push(Decoration.replace({ widget }).range(node.from, node.to));
+          embed(node, href, alt.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
+          return false;
+        }
+        case 'WikiLink':
+        case 'WikiEmbed': {
+          const written = wikiLinkAt(state.sliceDoc(node.from, node.to), 0);
+          if (!written) return false;
+          const address = wikiAddress(written);
+          if (written.isEmbed) embed(node, address, written.label ?? '');
+          const text = node.node.getChild('WikiText') ?? node.node.getChild('WikiPath');
+          if (!written.isEmbed && text) {
+            link(address, text.from, text.to);
+            if (!isShown(node)) {
+              hide(node.from, text.from);
+              hide(text.to, node.to);
+            }
           }
           return false;
         }
@@ -156,7 +183,7 @@ function decorateInline(
         }
         case 'URL': {
           const href = plainAddress(state, node);
-          if (href) mark('cm-link', node.from, node.to, href);
+          if (href) link(href, node.from, node.to);
           return;
         }
         case 'Escape':
@@ -233,7 +260,8 @@ const plugin = (isVisual: boolean) =>
           update.docChanged ||
           update.viewportChanged ||
           syntaxTree(update.state) !== syntaxTree(update.startState) ||
-          update.state.field(revealField, false) !== update.startState.field(revealField, false)
+          update.state.field(revealField, false) !== update.startState.field(revealField, false) ||
+          update.transactions.some(({ effects }) => effects.some((it) => it.is(libraryChanged)))
         ) {
           this.decorated = decorate(update.view, isVisual);
         }

@@ -1,0 +1,126 @@
+/* Pictures, files and other notes inside of a note, in the preview and in the visual editor. */
+.embed {
+  img,
+  video {
+    display: inline-block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 0.25rem;
+  }
+
+  img,
+  video,
+  audio {
+    vertical-align: bottom;
+  }
+
+  /* As wide as the text allows, but never higher than the window. */
+  img {
+    max-height: 85vh;
+    object-fit: contain;
+    object-position: left;
+  }
+
+  audio {
+    width: 24rem;
+    max-width: 100%;
+  }
+
+  video {
+    max-height: 70vh;
+  }
+}
+
+.prose .embed img {
+  cursor: zoom-in;
+}
+
+/* Takes the space of a line, so that not everything moves twice when it arrives. */
+.embed-wait {
+  display: inline-block;
+  min-height: 1lh;
+}
+
+.embed-card {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: baseline;
+  gap: 0.6em;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.375rem;
+  padding: 0.35em 0.75em;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  text-align: left;
+  vertical-align: middle;
+
+  &:is(button):hover {
+    border-color: var(--pencil);
+    background: var(--wash);
+  }
+
+  &.missing {
+    border-style: dashed;
+    color: var(--ink-faint);
+  }
+}
+
+.embed-name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.embed-details {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+  font-size: 0.8125rem;
+}
+
+/* A link to a note or file that does not exist (yet). */
+.prose a.missing {
+  color: var(--ink-faint);
+  text-decoration-style: dashed;
+}
+
+/* The bar is thicker than the one of a quote and stands for a page inside of the page. */
+.embed-note {
+  display: block;
+  margin-block: 0.4em;
+  border-left: 3px solid var(--line-strong);
+  padding-left: 1.1em;
+}
+
+.embed-title {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink-faint);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &:hover {
+    color: var(--pencil);
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+}
+
+@media print {
+  .embed img,
+  .embed video {
+    max-height: 22cm;
+  }
+
+  .embed :is(audio, video) {
+    display: none;
+  }
+}

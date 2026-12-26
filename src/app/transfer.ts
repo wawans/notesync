@@ -1,8 +1,8 @@
 import { strToU8, type UnzipFileInfo, unzip, type Zippable, zip } from 'fflate';
 import type { Library } from '@/library/library.ts';
 import { diskName, titleFromFileName } from '@/library/names.ts';
+import { folderPath } from '@/library/places.ts';
 import type { Folder, Id, Note } from '@/library/types.ts';
-import { folderPath } from './notes.ts';
 
 export interface IncomingFile {
   /** Folders and file name, separated by slashes. */
@@ -11,6 +11,7 @@ export interface IncomingFile {
   modifiedAt: number;
 }
 
+export const MARKDOWN_FILE = /\.(?:md|markdown|mdown|mkd)$/i;
 const NOTE_FILE = /\.(?:md|markdown|mdown|mkd|txt)$/i;
 /** Folders in which apps keep their own files. */
 const HIDDEN = /(?:^|\/)(?:\.|__MACOSX\/)/;

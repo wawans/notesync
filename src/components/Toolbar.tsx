@@ -8,6 +8,7 @@ import {
   Code,
   Columns2,
   Eye,
+  FileText,
   FoldHorizontal,
   FoldVertical,
   Hash,
@@ -20,6 +21,7 @@ import {
   ListOrdered,
   type LucideIcon,
   Minus,
+  Paperclip,
   PenLine,
   Plus,
   Redo2,
@@ -42,6 +44,7 @@ import {
   toggleBlock,
   toggleInline,
 } from '@/editor/format.ts';
+import { linkToNote } from '@/editor/suggest.ts';
 import { addColumn, addRow, cycleAlign, deleteColumn, deleteRow } from '@/editor/table-commands.ts';
 import { ActionMenu, cx, Hint, IconButton, iconButtonClass } from './ui.tsx';
 
@@ -116,10 +119,12 @@ const keepFocus = { onMouseDown: (event: React.MouseEvent) => event.preventDefau
 export function FormatBar({
   context: { formats, inTable },
   run,
+  onAddFile,
   className,
 }: {
   context: EditorContext;
   run: (command: Command) => void;
+  onAddFile: () => void;
   className?: string;
 }) {
   const button = ({ label, icon, format, command, shortcut }: FormatButton) => (
@@ -140,51 +145,26 @@ export function FormatBar({
       aria-label="Formatting"
       className={cx('flex items-center gap-px', className)}
     >
-      <span className="hidden gap-px pointer-coarse:flex">
-        <IconButton label="Undo" icon={Undo2} onClick={() => run(undo)} {...keepFocus} />
-        <IconButton label="Redo" icon={Redo2} onClick={() => run(redo)} {...keepFocus} />
-      </span>
-      <ActionMenu
-        align="start"
-        finalFocus={false}
-        trigger={
-          <IconButton
-            label="Heading"
-            icon={Heading}
-            isPressed={heading !== undefined}
-            {...keepFocus}
-          />
-        }
-        entries={[
-          {
-            label: 'Text',
-            shortcut: 'Mod-Alt-0',
-            isChecked: heading === undefined,
-            onSelect: () => run(clearBlock),
-          },
-          ...([1, 2, 3, 4] as const).map((level) => ({
-            label: `Heading ${level}`,
-            shortcut: level < 4 ? `Mod-Alt-${level}` : undefined,
-            isChecked: heading === `h${level}`,
-            onSelect: () => run(toggleBlock(`h${level}`)),
-          })),
-        ]}
-      />
-      {INLINE.map(button)}
-      <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-line-strong" />
-      {BLOCKS.map(button)}
       <ActionMenu
         align="start"
         finalFocus={false}
         trigger={<IconButton label="Insert" icon={Plus} {...keepFocus} />}
         entries={[
+          { label: 'Picture or file…', icon: Paperclip, onSelect: onAddFile },
+          { label: 'Picture from the web', icon: Image, onSelect: () => run(insertImage) },
+          { label: 'Link to a note', icon: FileText, onSelect: () => run(linkToNote) },
+          null,
           { label: 'Table', icon: Table, onSelect: () => run(insertTable) },
           { label: 'Code block', icon: SquareCode, onSelect: () => run(toggleCodeBlock) },
-          { label: 'Image from the web', icon: Image, onSelect: () => run(insertImage) },
           { label: 'Divider', icon: Minus, onSelect: () => run(insertRule) },
         ]}
       />
-      {inTable && (
+      <span className="hidden gap-px pointer-coarse:flex">
+        <IconButton label="Undo" icon={Undo2} onClick={() => run(undo)} {...keepFocus} />
+        <IconButton label="Redo" icon={Redo2} onClick={() => run(redo)} {...keepFocus} />
+      </span>
+      {/* There are no headings in tables. */}
+      {inTable ? (
         <ActionMenu
           align="start"
           finalFocus={false}
@@ -198,7 +178,37 @@ export function FormatBar({
             { label: 'Delete column', icon: FoldHorizontal, onSelect: () => run(deleteColumn) },
           ]}
         />
+      ) : (
+        <ActionMenu
+          align="start"
+          finalFocus={false}
+          trigger={
+            <IconButton
+              label="Heading"
+              icon={Heading}
+              isPressed={heading !== undefined}
+              {...keepFocus}
+            />
+          }
+          entries={[
+            {
+              label: 'Text',
+              shortcut: 'Mod-Alt-0',
+              isChecked: heading === undefined,
+              onSelect: () => run(clearBlock),
+            },
+            ...([1, 2, 3, 4] as const).map((level) => ({
+              label: `Heading ${level}`,
+              shortcut: level < 4 ? `Mod-Alt-${level}` : undefined,
+              isChecked: heading === `h${level}`,
+              onSelect: () => run(toggleBlock(`h${level}`)),
+            })),
+          ]}
+        />
       )}
+      {INLINE.map(button)}
+      <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-line-strong" />
+      {BLOCKS.map(button)}
     </div>
   );
 }
@@ -261,7 +271,8 @@ export function ModeSwitch({
             )}
           >
             <Icon size={15} strokeWidth={1.9} aria-hidden="true" />
-            <span className="hidden @[47rem]:inline">{label}</span>
+            {/* All of them would push the formatting buttons out of a narrower window. */}
+            <span className={mode === value ? '' : 'hidden @[54rem]:inline'}>{label}</span>
           </button>
         </Hint>
       ))}

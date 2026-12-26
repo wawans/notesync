@@ -1,4 +1,7 @@
 import { type EditorView, WidgetType } from '@codemirror/view';
+import { createEmbed, type Surroundings, setSize } from '@/markdown/embeds.ts';
+import { isLocal } from '@/markdown/links.ts';
+import { renderNote } from '@/markdown/preview-dom.ts';
 
 export class BulletWidget extends WidgetType {
   readonly depth: number;
@@ -76,45 +79,61 @@ export class RuleWidget extends WidgetType {
   }
 }
 
-export class ImageWidget extends WidgetType {
-  readonly src: string;
-  readonly alt: string;
+/** A picture, a sound, a file or another note, at the place where the text names it. */
+export class EmbedWidget extends WidgetType {
+  readonly address: string;
+  readonly text: string;
+  readonly source: Surroundings;
 
-  constructor(src: string, alt: string) {
+  constructor(address: string, text: string, source: Surroundings) {
     super();
-    this.src = src;
-    this.alt = alt;
+    this.address = address;
+    this.text = text;
+    this.source = source;
   }
 
-  override eq(other: ImageWidget) {
-    return other.src === this.src && other.alt === this.alt;
+  override eq({ address, text, source }: EmbedWidget) {
+    return address === this.address && text === this.text && source === this.source;
   }
 
   toDOM(view: EditorView) {
+    const { address, text, source } = this;
+    const onResize = () => view.requestMeasure();
     const dom = document.createElement('span');
-    dom.className = 'cm-image';
-    const fail = () => {
-      dom.classList.add('cm-image-missing');
-      dom.textContent = this.alt || this.src || 'Image';
-      dom.title = `This image can't be loaded: ${this.src}`;
-      view.requestMeasure();
-    };
-    // Only web addresses can be shown. Paths like "img/cat.png" lead nowhere here.
-    if (!/^(?:https?:\/\/.|data:image\/)/i.test(this.src)) {
-      fail();
-      return dom;
-    }
-    const image = document.createElement('img');
-    image.alt = this.alt;
-    image.referrerPolicy = 'no-referrer';
-    image.addEventListener('load', () => view.requestMeasure());
-    image.addEventListener('error', fail);
-    image.src = this.src;
-    dom.append(image);
+    dom.className = 'cm-embed';
+    dom.append(
+      isLocal(address)
+        ? createEmbed({ address, text, source, render: renderNote, onResize })
+        : createWebImage(address, text, onResize),
+    );
     return dom;
   }
 
-  override ignoreEvent() {
-    return false;
+  /** Buttons and players work by themselves. Anywhere else a click puts the cursor there. */
+  override ignoreEvent({ target }: Event) {
+    return (
+      target instanceof Element && target.closest('audio, video, button, .embed-note') !== null
+    );
   }
+}
+
+function createWebImage(address: string, text: string, onResize: () => void): HTMLElement {
+  const image = document.createElement('img');
+  setSize(image, text);
+  const fail = () => {
+    const card = document.createElement('span');
+    card.className = 'embed-card missing';
+    card.textContent = image.alt || address || 'Image';
+    card.title = `This image can't be loaded: ${address}`;
+    image.replaceWith(card);
+    onResize();
+    return card;
+  };
+  // Anything else that has a scheme is not for pictures.
+  if (!/^(?:https?:\/\/.|data:image\/)/i.test(address)) return fail();
+  image.referrerPolicy = 'no-referrer';
+  image.addEventListener('load', onResize);
+  image.addEventListener('error', fail);
+  image.src = address;
+  return image;
 }

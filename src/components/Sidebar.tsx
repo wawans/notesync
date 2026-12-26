@@ -11,8 +11,16 @@ import {
   Trash2,
 } from 'lucide-react';
 import { type DragEvent, type KeyboardEvent, type ReactNode, useMemo, useState } from 'react';
-import { createNote, deleteFolder, moveNote, trashNote } from '@/app/actions.ts';
+import {
+  createNote,
+  deleteFolder,
+  moveFolder,
+  moveItem,
+  renameFolder,
+  trashItem,
+} from '@/app/actions.ts';
 import { openDialog } from '@/app/dialogs.ts';
+import { DRAG_TYPE } from '@/app/incoming.ts';
 import { buildFolderTree, countTags, type FolderNode } from '@/app/notes.ts';
 import { hasFinePointer } from '@/app/platform.ts';
 import { setPreferences, usePreferences } from '@/app/preferences.ts';
@@ -33,8 +41,7 @@ import {
 } from './ui.tsx';
 
 /** What is being dragged. The drop handlers can't read the data before the drop. */
-type Dragged = { type: 'note' | 'folder'; id: Id };
-const DRAG_TYPE = 'application/x-notesync';
+type Dragged = { type: 'item' | 'folder'; id: Id };
 let dragged: Dragged | null = null;
 
 export function dragProps(item: Dragged) {
@@ -42,7 +49,10 @@ export function dragProps(item: Dragged) {
     draggable: hasFinePointer(),
     onDragStart: (event: DragEvent) => {
       dragged = item;
-      event.dataTransfer.effectAllowed = 'move';
+      // Dropped into a text, it becomes a link.
+      event.dataTransfer.effectAllowed = item.type === 'item' ? 'copyMove' : 'move';
+      // Browsers would add the address of the page, and other places would take that.
+      event.dataTransfer.clearData();
       event.dataTransfer.setData(DRAG_TYPE, item.id);
       event.stopPropagation();
     },
@@ -120,7 +130,7 @@ function ViewLink({
   const isActive = sameView(route.view, view);
   return (
     <a
-      href={hrefOf({ view, noteId: null })}
+      href={hrefOf({ view, itemId: null })}
       aria-current={isActive ? 'page' : undefined}
       draggable={false}
       className={cx(rowClass(isActive, isOver), 'gap-1.5 pl-3.5')}
@@ -208,9 +218,9 @@ function FolderRow({
   const isCreating = editing?.type === 'create' && editing.parentId === folder.id;
 
   const { isOver, dropProps } = useDrop(({ type, id }) => {
-    if (type === 'note') return () => moveNote(id, folder.id);
+    if (type === 'item') return () => moveItem(id, folder.id);
     if (library.folderTree(id).has(folder.id)) return null;
-    return () => library.moveFolder(id, folder.id);
+    return () => moveFolder(id, folder.id);
   });
 
   const toggle = (open: boolean) =>
@@ -257,7 +267,7 @@ function FolderRow({
           depth={depth}
           initial={folder.name}
           onDone={(name) => {
-            if (name) library.renameFolder(folder.id, name);
+            if (name && name !== folder.name) renameFolder(folder.id, name);
             setEditing(null);
           }}
         />
@@ -290,7 +300,7 @@ function FolderRow({
             </button>
           )}
           <a
-            href={hrefOf({ view, noteId: null })}
+            href={hrefOf({ view, itemId: null })}
             aria-current={isActive ? 'page' : undefined}
             draggable={false}
             className="flex h-full min-w-0 grow items-center gap-1.5 rounded-md"
@@ -367,7 +377,7 @@ function FolderList({
               setEditing(null);
               if (!name) return;
               const folder: Folder = library.createFolder(name, parentId);
-              navigate({ view: { type: 'folder', id: folder.id }, noteId: null });
+              navigate({ view: { type: 'folder', id: folder.id }, itemId: null });
             }}
           />
         </li>
@@ -388,19 +398,25 @@ function FolderList({
 /* --------------------------------------------------------------- sidebar */
 
 export function Sidebar() {
+  const route = useRoute();
   const { library } = getServices();
-  const { notes, folders } = useLibrary();
+  const { notes, files, folders } = useLibrary();
   const [editing, setEditing] = useState<Editing>(null);
-  const tree = useMemo(() => buildFolderTree(folders, notes), [folders, notes]);
+  const tree = useMemo(
+    () => buildFolderTree(folders, [...notes, ...files]),
+    [folders, notes, files],
+  );
   const tags = useMemo(() => countTags(notes), [notes]);
   const counts = useMemo(() => {
     const live = notes.filter((note) => note.trashedAt === null);
+    const liveFiles = files.filter((file) => file.trashedAt === null);
     return {
       all: live.length,
       pinned: live.filter((note) => note.pinned).length,
-      trash: notes.length - live.length,
+      files: liveFiles.length,
+      trash: notes.length - live.length + files.length - liveFiles.length,
     };
-  }, [notes]);
+  }, [notes, files]);
 
   return (
     <nav aria-label="Library" className="flex h-full flex-col bg-desk select-none">
@@ -417,9 +433,9 @@ export function Sidebar() {
           count={counts.all}
           accept={({ type, id }) => {
             // Dropping something here takes it out of its folder.
-            if (type === 'folder') return () => library.moveFolder(id, null);
-            const note = library.notes.get(id);
-            return note?.folderId || note?.trashedAt ? () => moveNote(id, null) : null;
+            if (type === 'folder') return () => moveFolder(id, null);
+            const item = library.item(id);
+            return item?.folderId || item?.trashedAt ? () => moveItem(id, null) : null;
           }}
         />
         <ViewLink
@@ -428,11 +444,14 @@ export function Sidebar() {
           label="Pinned"
           count={counts.pinned}
           accept={({ type, id }) =>
-            type === 'note' && !library.notes.get(id)?.trashedAt
+            type === 'item' && library.notes.get(id)?.trashedAt === null
               ? () => library.setPinned(id, true)
               : null
           }
         />
+        {(counts.files > 0 || route.view.type === 'files') && (
+          <ViewLink view={{ type: 'files' }} glyph="!" label="Files" count={counts.files} />
+        )}
         <ViewLink
           view={{ type: 'trash' }}
           glyph="~"
@@ -440,7 +459,7 @@ export function Sidebar() {
           count={counts.trash}
           accept={({ type, id }) =>
             () =>
-              type === 'note' ? trashNote(id) : void deleteFolder(id)
+              type === 'item' ? trashItem(id) : void deleteFolder(id)
             }
         />
 

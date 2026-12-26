@@ -8,6 +8,7 @@
 @import '@fontsource/ibm-plex-mono/600.css';
 @import './prose.css';
 @import './editor.css';
+@import './embed.css';
 @import './note.css';
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));

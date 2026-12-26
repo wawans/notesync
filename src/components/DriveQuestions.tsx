@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
+import { countAbsent, countItems } from '@/app/actions.ts';
 import { confirm } from '@/app/dialogs.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
 import { isItemDirty } from '@/library/types.ts';
@@ -33,19 +34,22 @@ function Choice({
   );
 }
 
+const filesAre = (count: number): string => (count === 1 ? '1 file is' : `${count} files are`);
+
 /** Someone signed in with another Google account than the one these notes came from. */
 export function AccountQuestion() {
   const { sync } = getServices();
-  const { notes } = useLibrary();
+  const { notes, files } = useLibrary();
   const { email, previousEmail } = useSync();
   const [isBusy, run] = useBusy();
-  const unsynced = notes.filter(isItemDirty).length;
+  const unsynced = [...notes, ...files].filter(isItemDirty);
+  const absent = countAbsent();
 
   const replace = async () => {
-    if (unsynced > 0) {
+    if (unsynced.length > 0) {
       const { isConfirmed } = await confirm({
         title: 'Some changes are only on this device',
-        text: `${unsynced === 1 ? 'One note has changes' : `${unsynced} notes have changes`} that never reached the Drive of ${previousEmail}. They would be lost.`,
+        text: `${countItems(unsynced)} ${unsynced.length === 1 ? 'has' : 'have'} changes that never reached the Drive of ${previousEmail}. They would be lost.`,
         action: 'Remove them anyway',
         isDanger: true,
       });
@@ -70,7 +74,7 @@ export function AccountQuestion() {
         disabled={isBusy}
         onClick={() => run(() => sync.acceptAccount('upload'))}
         label="Take these notes along"
-        text={`Copies them to the Drive of ${email}.`}
+        text={`Copies them to the Drive of ${email}.${absent > 0 ? ` ${filesAre(absent)} left out, because only the first Drive has what is in them.` : ''}`}
       />
       <Choice
         disabled={isBusy}
@@ -85,17 +89,20 @@ export function AccountQuestion() {
 /** The NoteSync folder was deleted in Drive. Nobody but the user knows if that was on purpose. */
 export function MissingFolderQuestion() {
   const { sync } = getServices();
+  useLibrary();
   const [isBusy, run] = useBusy();
+  const absent = countAbsent();
   return (
     <div className="space-y-2">
       <p className="pb-1 text-soft">
-        Someone deleted the NoteSync folder in Google Drive. Your notes are still on this device.
+        Someone deleted the NoteSync folder in Google Drive. Your notes are still on this device
+        {absent > 0 && `, but ${filesAre(absent)} not`}.
       </p>
       <Choice
         disabled={isBusy}
         onClick={() => run(() => sync.recreateFolder())}
         label="Create the folder again"
-        text="Uploads all notes from this device."
+        text={`Uploads everything from this device.${absent > 0 ? ' The missing files will be gone.' : ''}`}
       />
       <Choice
         disabled={isBusy}

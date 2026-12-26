@@ -1,11 +1,23 @@
-import { type RefObject, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { openLink } from '@/app/actions.ts';
+import {
+  type MouseEvent,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+} from 'react';
+import { canReceive, insertLate, receive } from '@/app/incoming.ts';
+import { headingOptions, linkOptions, openLink } from '@/app/links.ts';
+import { surroundingsOf } from '@/app/media.ts';
 import { countTags } from '@/app/notes.ts';
 import { copyText } from '@/app/platform.ts';
-import { decodePart, navigate } from '@/app/route.ts';
+import { navigate } from '@/app/route.ts';
 import { getServices } from '@/app/services.ts';
 import { type EditorContext, type EditorMode, NoteEditor } from '@/editor/editor.ts';
 import type { Id, Note } from '@/library/types.ts';
+import { loadAll, loadOnClick, surroundingsAt } from '@/markdown/embeds.ts';
+import { decodeAddress } from '@/markdown/links.ts';
 import { toggleTask } from '@/markdown/meta.ts';
 import { PreviewDom } from '@/markdown/preview-dom.ts';
 
@@ -13,6 +25,49 @@ import { PreviewDom } from '@/markdown/preview-dom.ts';
 export interface LineScroller {
   readonly topLine: number;
   scrollToLine(line: number): void;
+}
+
+const isSame = <T,>(a: readonly T[], b: readonly T[]): boolean =>
+  a.length === b.length && a.every((value, i) => value === b[i]);
+
+/** Calls `refresh` whenever something that a note refers to may have changed. */
+function useNews(refresh: () => void): void {
+  const onNews = useEffectEvent(refresh);
+  useEffect(() => {
+    const { library, sync } = getServices();
+    let { places } = library;
+    let { files } = library.getSnapshot();
+    let { phase } = sync.getSnapshot();
+    const stops = [
+      library.subscribe(() => {
+        const before = { places, files };
+        ({ places } = library);
+        ({ files } = library.getSnapshot());
+        // Other notes can be shown in this one, so their text counts as well.
+        const hasNotes = document.querySelector('.embed-note') !== null;
+        if (places !== before.places || !isSame(files, before.files) || hasNotes) onNews();
+      }),
+      sync.subscribe(() => {
+        const before = phase;
+        ({ phase } = sync.getSnapshot());
+        // Drive is within reach, so what could not be loaded gets another try.
+        if (phase === 'idle' && before !== phase) onNews();
+      }),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, []);
+}
+
+/** Follows a click on a picture or a button that stands for a file. Returns false if it was none. */
+function openEmbed(event: MouseEvent, noteId: Id): boolean {
+  const target = event.target as HTMLElement;
+  if (loadOnClick(target)) return true;
+  const embed = target.closest<HTMLElement>('[data-open]');
+  if (!embed) return false;
+  openLink(embed.dataset.open ?? '', surroundingsAt(embed, surroundingsOf(noteId)).noteId);
+  return true;
 }
 
 /* ---------------------------------------------------------------- editor */
@@ -48,11 +103,16 @@ export function Editor({
       onContext: (context) => eventsRef.current.onContext(context),
       onLeaveTop: () => eventsRef.current.onLeaveTop(),
       onOpen: (target) => {
-        const note = library.notes.get(noteIdRef.current);
-        if ('tag' in target) navigate({ view: { type: 'tag', tag: target.tag }, noteId: null });
-        else if (note) openLink(target.href, note);
+        if ('tag' in target) navigate({ view: { type: 'tag', tag: target.tag }, itemId: null });
+        else openLink(target.href, noteIdRef.current);
       },
       tags: () => countTags(library.getSnapshot().notes).map(({ tag }) => tag),
+      targets: (isEmbed) => linkOptions(noteIdRef.current, isEmbed),
+      headings: (path, isEmbed) => headingOptions(noteIdRef.current, path, isEmbed),
+      surroundingsOf,
+      canReceive,
+      onReceive: (data) => receive(data, noteIdRef.current),
+      onLate: insertLate,
     });
     editorRef.current = editor;
     return () => {
@@ -74,11 +134,30 @@ export function Editor({
   }, [noteId, editorRef]);
 
   useLayoutEffect(() => editorRef.current?.setMode(mode), [mode, editorRef]);
+  useNews(() => editorRef.current?.refresh());
 
-  return <div ref={hostRef} className="note-editor" data-mode={mode} />;
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: handles clicks on the buttons inside
+    // biome-ignore lint/a11y/useKeyWithClickEvents: buttons turn keys into clicks
+    <div
+      ref={hostRef}
+      className="note-editor"
+      data-mode={mode}
+      onClick={(event) => {
+        // A click on a picture puts the cursor there.
+        const isButton = (event.target as HTMLElement).closest('.cm-content button') !== null;
+        if (isButton) openEmbed(event, noteId);
+      }}
+    />
+  );
 }
 
 /* --------------------------------------------------------------- preview */
+
+export interface PreviewHandle extends LineScroller {
+  /** Resolves when all pictures are there. */
+  loadAll(): Promise<void>;
+}
 
 export function Preview({
   note,
@@ -89,7 +168,7 @@ export function Preview({
   note: Note;
   content: string;
   scrollerRef: RefObject<HTMLElement | null>;
-  previewRef: RefObject<LineScroller | null>;
+  previewRef: RefObject<PreviewHandle | null>;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const domRef = useRef<PreviewDom | null>(null);
@@ -97,9 +176,10 @@ export function Preview({
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    domRef.current ??= new PreviewDom(root);
+    domRef.current ??= new PreviewDom(root, surroundingsOf(note.id));
     domRef.current.update(content);
-  }, [content]);
+  }, [content, note.id]);
+  useNews(() => domRef.current?.refresh());
 
   useImperativeHandle(previewRef, () => {
     const edge = () =>
@@ -114,10 +194,13 @@ export function Preview({
         const top = domRef.current?.topOfLine(line) ?? 0;
         if (scrollerRef.current) scrollerRef.current.scrollTop += top - edge();
       },
+      loadAll: async () => {
+        if (rootRef.current) await loadAll(rootRef.current);
+      },
     };
   }, [scrollerRef]);
 
-  const onClick = (event: React.MouseEvent) => {
+  const onClick = (event: MouseEvent) => {
     const target = event.target as HTMLElement;
     const preview = domRef.current;
     const { library } = getServices();
@@ -144,14 +227,19 @@ export function Preview({
       return;
     }
     const link = target.closest('a');
-    const href = link?.getAttribute('href');
-    if (!link || !href || link.target === '_blank' || href.startsWith('#/')) return;
-    event.preventDefault();
-    if (href.startsWith('#')) {
-      preview?.findAnchor(decodePart(href.slice(1)))?.scrollIntoView({ block: 'start' });
-    } else {
-      openLink(href, note);
+    if (!link) {
+      openEmbed(event, note.id);
+      return;
     }
+    const href = link.getAttribute('href');
+    if (!href || link.target === '_blank' || href.startsWith('#/')) return;
+    event.preventDefault();
+    const place = surroundingsAt(link, surroundingsOf(note.id));
+    const isOwn = href.startsWith('#') && place.noteId === note.id;
+    // Footnotes and the like, which are no headings.
+    const anchor = isOwn ? preview?.findAnchor(decodeAddress(href.slice(1))) : null;
+    if (anchor) anchor.scrollIntoView({ block: 'start' });
+    else openLink(href, place.noteId);
   };
 
   return (
