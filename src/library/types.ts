@@ -1,3 +1,5 @@
+import type { TextStyle } from './encoding.ts';
+
 export type Id = string;
 
 /**
@@ -12,6 +14,10 @@ export interface SyncedItem {
   parentFileId: string;
   md5: string;
   trashed: boolean;
+  /** The file was in Drive already and stays where it is, outside the NoteSync folder. */
+  isOutside?: boolean;
+  /** How the text was written into the file, if that is anything out of the ordinary. */
+  style?: TextStyle;
   /** Local values that correspond to the Drive state above. */
   title: string;
   folderId: Id | null;

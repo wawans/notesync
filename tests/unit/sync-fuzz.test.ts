@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Id } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
+import type { Picked } from '../../src/sync/engine.ts';
 import { md5 } from '../../src/sync/md5.ts';
 import { Device } from '../support/device.ts';
 import { FakeDrive, type Fault } from '../support/fake-drive.ts';
@@ -51,13 +52,112 @@ function edit(random: Random, content: string, word: string): string {
 const replacedIn = async (drive: FakeDrive | RealDrive, file: { id: string; name: string }) =>
   file.name.endsWith('.png') ? drive.versions(file.id) : [];
 
+interface Properties {
+  appProperties?: Record<string, string>;
+}
+
+/** NoteSync marks text files that were picked as notes. */
+const isNoteFile = ({ name, appProperties }: Properties & { name: string }): boolean =>
+  name.endsWith('.md') || appProperties?.kind === 'note';
+
+/** Files that are somewhere else in Drive. People do with them what they want, NoteSync must not. */
+class Elsewhere {
+  readonly #drive: FakeDrive | RealDrive;
+  readonly #folders: string[] = [];
+  /** Where people have put each file. */
+  readonly places = new Map<string, { folder: string; isTrashed: boolean }>();
+
+  constructor(drive: FakeDrive | RealDrive) {
+    this.#drive = drive;
+  }
+
+  async open(): Promise<void> {
+    for (const name of ['E0', 'E1']) {
+      this.#folders.push((await this.#drive.add({ name, mimeType: FOLDER })).id);
+    }
+  }
+
+  async meddle(random: Random, journal: Journal): Promise<void> {
+    const drive = this.#drive;
+    const id = random.pick([...this.places.keys()]);
+    const place = this.places.get(id ?? '');
+    const at = random.int(2);
+    if (!id || !place || random.chance(0.35)) {
+      const [name, mimeType] = random.pick([
+        [`O${random.int(4)}.md`, 'text/markdown'],
+        [`O${random.int(4)}.txt`, 'text/plain'],
+        [`Q${random.int(4)}.png`, 'image/png'],
+      ]) ?? ['', ''];
+      const content = mimeType.startsWith('text/')
+        ? `${journal.add()}\r\n\r\n${journal.add()}`
+        : new Uint8Array(Buffer.from(journal.add()));
+      const parent = this.#folders[at] ?? '';
+      const file = await drive.add({ name, mimeType, parent, content });
+      this.places.set(file.id, { folder: `E${at}`, isTrashed: false });
+      return;
+    }
+    const file = (await drive.entries()).find((each) => each.id === id);
+    if (!file) return;
+    const isNote = !file.name.endsWith('.png');
+    switch (random.int(6)) {
+      case 0:
+        await drive.trash(id);
+        place.isTrashed = true;
+        return;
+      case 1:
+        await drive.untrash(id);
+        place.isTrashed = false;
+        return;
+      case 2:
+        await drive.rename(id, `${isNote ? 'N' : 'P'}${random.int(4)}${/\.\w+$/.exec(file.name)}`);
+        return;
+      case 3:
+        await drive.move(id, this.#folders[at] ?? '');
+        place.folder = `E${at}`;
+        return;
+      case 4: {
+        const inside = (await drive.entries()).filter(
+          ({ path, isTrashed, mimeType }) =>
+            `${path}/`.startsWith('NoteSync/') && !isTrashed && mimeType === FOLDER,
+        );
+        const target = random.pick(inside);
+        if (!target || file.isTrashed) return;
+        await drive.move(id, target.id);
+        // From now on NoteSync takes care of it.
+        this.places.delete(id);
+        return;
+      }
+      default: {
+        if (!isNote) {
+          await drive.write(id, new Uint8Array(Buffer.from(journal.add())));
+          return;
+        }
+        const before = await drive.read(id);
+        const text = edit(random, before.replaceAll('\r\n', '\n'), journal.add());
+        const isWindows = before.includes('\r\n') && random.chance(0.8);
+        await drive.write(id, isWindows ? text.replaceAll('\n', '\r\n') : text);
+      }
+    }
+  }
+
+  pick(random: Random, device: Device): Picked | null {
+    const fileIds = [...this.places].filter(([, { isTrashed }]) => !isTrashed).map(([id]) => id);
+    const some = fileIds.filter(() => random.chance(0.5));
+    const folder = random.pick(device.library.getSnapshot().folders);
+    return some.length > 0 ? { fileIds: some, folderId: folder?.id ?? null } : null;
+  }
+}
+
 /** What Google Docs leaves of the layout: every paragraph is one line. */
 const asDocs = (text: string): string =>
   text
     .trim()
     .split(/\n{2,}/)
-    .map((paragraph) => paragraph.replace(/\s+/g, ' '))
+    .map((paragraph) => paragraph.trim().replace(/\s+/g, ' '))
     .join('\n\n');
+
+/** The same for "title = text", where the title is no part of the first paragraph. */
+const entryAsDocs = (entry: string): string => asDocs(entry.replace(' = ', '\n\n'));
 
 async function act(random: Random, device: Device, journal: Journal): Promise<void> {
   const { library } = device;
@@ -123,7 +223,7 @@ async function meddle(random: Random, drive: FakeDrive | RealDrive, journal: Jou
   const live = own.filter((each) => !each.isTrashed);
   const file = random.pick(live);
   if (!file) return;
-  const isNote = file.name.endsWith('.md');
+  const isNote = isNoteFile(file);
   const isPicture = file.name.endsWith('.png');
   switch (random.int(5)) {
     case 0:
@@ -157,10 +257,20 @@ async function meddle(random: Random, drive: FakeDrive | RealDrive, journal: Jou
 }
 
 async function run(seed: number): Promise<void> {
-  const random = randomizer(seed);
   const drive = isReal ? await RealDrive.open() : new FakeDrive();
   const devices = await Promise.all([1, 2, 3].map(() => Device.create(drive)));
+  try {
+    await play(randomizer(seed), drive, devices);
+  } finally {
+    for (const device of devices) device.library.close();
+    if (drive instanceof RealDrive) await drive.close();
+  }
+}
+
+async function play(random: Random, drive: FakeDrive | RealDrive, devices: Device[]) {
   const journal = new Journal();
+  const elsewhere = new Elsewhere(drive);
+  await elsewhere.open();
   const reliability = random.pick([1, 0.97, 0.9]) ?? 1;
   const faults: Fault[] = ['drop', 'lose', 429, 500];
   const slowness = random.pick([1, 4, 20]) ?? 1;
@@ -169,6 +279,7 @@ async function run(seed: number): Promise<void> {
   for (let step = 0; step < 60; step++) {
     const device = random.pick(devices) as Device;
     if (random.chance(0.06)) await meddle(random, drive, journal);
+    if (random.chance(0.1)) await elsewhere.meddle(random, journal);
     if (random.chance(0.7)) {
       await act(random, device, journal);
       continue;
@@ -178,8 +289,9 @@ async function run(seed: number): Promise<void> {
     drive.onRequest = async () => {
       if (random.chance(0.05)) await act(random, device, journal);
     };
+    const picked = random.chance(0.25) ? elsewhere.pick(random, device) : null;
     try {
-      await device.engine.sync({ full: random.chance(0.1) });
+      await device.engine.sync({ full: random.chance(0.1), picked });
     } catch (error) {
       if (!(error instanceof OfflineError) && !String(error).includes('500')) throw error;
     }
@@ -208,18 +320,37 @@ async function run(seed: number): Promise<void> {
       text: file.mimeType === FOLDER ? '' : await drive.read(file.id),
     })),
   );
-  const inDrive = files
-    .filter((file) => !file.isTrashed && file.path.startsWith('NoteSync/'))
-    .map(({ path, mimeType, text, appProperties }) => {
-      const inside = path.replace('NoteSync/', '');
-      if (mimeType === FOLDER) return `${inside}/`;
-      if (!inside.endsWith('.md')) return `${inside} (${md5(text)})`;
-      const entry = `${inside.replace(/\.md$/, '')}${appProperties?.pinned ? ' *' : ''} = ${text}`;
-      if (appProperties?.written === md5(text)) return entry;
-      // Devices see through the layout of Google Docs, but leave it there.
-      return first?.find((shown) => asDocs(shown) === asDocs(entry)) ?? entry;
-    });
+  const isLive = ({ path, isTrashed }: { path: string; isTrashed: boolean }) =>
+    !isTrashed && `${path}/`.startsWith('NoteSync/');
+  const byId = new Map(files.map((file) => [file.id, file]));
+  const inDrive = files.flatMap((file) => {
+    const { path, name, mimeType, text, isTrashed, appProperties: marks = {} } = file;
+    let inside = path.replace('NoteSync/', '');
+    let isPinned = marks.pinned;
+    if (marks['outside-account-1'] && !isTrashed && !marks['trashed-account-1']) {
+      const folder = byId.get(marks['folder-account-1'] ?? '');
+      inside = `${folder && isLive(folder) ? `${folder.path}/` : ''}${name}`.replace(
+        /^NoteSync\//,
+        '',
+      );
+      isPinned = marks['pinned-account-1'];
+    } else if (!isLive(file) || path === 'NoteSync') return [];
+    if (mimeType === FOLDER) return [`${inside}/`];
+    if (!isNoteFile(file)) return [`${inside} (${md5(text)})`];
+    const title = inside.replace(/\.(md|txt)$/, '');
+    const entry = `${title}${isPinned ? ' *' : ''} = ${text.replaceAll('\r\n', '\n')}`;
+    if (marks.written === md5(text)) return [entry];
+    // Devices see through the layout of Google Docs, but leave it there.
+    return [first?.find((shown) => entryAsDocs(shown) === entryAsDocs(entry)) ?? entry];
+  });
   expect(inDrive.sort()).toEqual(first);
+
+  // What was somewhere else still is. Someone may have restored it, but only people delete it.
+  for (const [id, { folder, isTrashed }] of elsewhere.places) {
+    const file = byId.get(id);
+    expect(file?.path).toBe(`${folder}/${file?.name}`);
+    expect(!isTrashed && file?.isTrashed).toBe(false);
+  }
 
   // Nothing anyone wrote has vanished. It may be in a trash, but it is somewhere. What was deleted
   // before its first upload only exists in the trash of the device it was made on.
@@ -234,8 +365,6 @@ async function run(seed: number): Promise<void> {
       .flatMap((text) => text.split(/[\s.]+/)),
   );
   expect(journal.words.filter((word) => !written.has(word))).toEqual([]);
-  for (const device of devices) device.library.close();
-  if (drive instanceof RealDrive) await drive.close();
 }
 
 const RUNS = Number(process.env.FUZZ_RUNS ?? (isReal ? 6 : 150));
@@ -253,5 +382,8 @@ test(`three devices agree and lose nothing in ${RUNS} random histories`, async (
       });
     }
   };
-  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+  // Those that are still at it have to clean up after themselves.
+  const results = await Promise.allSettled(Array.from({ length: AT_ONCE }, worker));
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }, 300_000);

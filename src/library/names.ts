@@ -42,6 +42,12 @@ export function fileNameOf(item: Item): string {
   return isAttachment(item) ? displayTitle(item.title) : fileNameFor(item.title);
 }
 
+/** The same for a file that has a name already. Whatever its ending is, others rely on it. */
+export function renamed(item: Item, before: string): string {
+  if (isAttachment(item)) return fileNameOf(item);
+  return displayTitle(item.title) + (MARKDOWN_EXTENSION.exec(before)?.[0] ?? '');
+}
+
 export function attachmentTitle(fileName: string): string {
   return displayTitle(cleanName(fileName));
 }

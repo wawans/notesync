@@ -1,8 +1,8 @@
 import { newId } from '../../src/library/ids.ts';
 import { Library } from '../../src/library/library.ts';
-import type { Attachment, Note } from '../../src/library/types.ts';
+import type { Attachment, Id, Note } from '../../src/library/types.ts';
 import { DriveClient } from '../../src/sync/drive.ts';
-import { SyncEngine, type SyncReport } from '../../src/sync/engine.ts';
+import { type Opened, SyncEngine, type SyncReport } from '../../src/sync/engine.ts';
 import { type FakeDrive, refusal } from './fake-drive.ts';
 import { RealDrive } from './real-drive.ts';
 
@@ -12,11 +12,14 @@ export class Device {
   readonly engine: SyncEngine;
   readonly client: DriveClient;
   readonly #drive: FakeDrive | RealDrive;
+  readonly #accountId: string;
   #refusal: ((request: { method: string; path: string }) => Response | null) | null = null;
+  #opened: Opened | null = null;
 
-  private constructor(library: Library, drive: FakeDrive | RealDrive) {
+  private constructor(library: Library, drive: FakeDrive | RealDrive, accountId: string) {
     this.library = library;
     this.#drive = drive;
+    this.#accountId = accountId;
     this.client = new DriveClient({
       tokens: { get: async () => 'token', invalidate: () => {} },
       fetcher: async (input, init) => {
@@ -26,18 +29,22 @@ export class Device {
       // There is no point in waiting for the simulated one.
       ...(drive instanceof RealDrive ? { root: drive.root } : { sleep: async () => {} }),
     });
-    this.engine = new SyncEngine(library, this.client);
+    this.engine = new SyncEngine(library, this.client, {
+      onOpened: (opened) => {
+        this.#opened = opened;
+      },
+    });
   }
 
-  static async create(drive: FakeDrive | RealDrive): Promise<Device> {
-    const device = new Device(await Library.open(`test-${newId()}`), drive);
+  static async create(drive: FakeDrive | RealDrive, accountId = 'account-1'): Promise<Device> {
+    const device = new Device(await Library.open(`test-${newId()}`), drive, accountId);
     await device.link();
     return device;
   }
 
   link(): Promise<void> {
     return this.engine.writeState({
-      accountId: 'account-1',
+      accountId: this.#accountId,
       email: 'ada@example.com',
       isActive: true,
       rootId: null,
@@ -79,6 +86,15 @@ export class Device {
   async sync(options?: { full?: boolean }): Promise<SyncReport> {
     await this.#drive.settled();
     return this.engine.sync(options);
+  }
+
+  /** Opens files as if someone had picked them in Google's own window. */
+  async pick(fileIds: string[], folderId: Id | null = null): Promise<Opened> {
+    await this.#drive.settled();
+    this.#opened = null;
+    await this.engine.sync({ picked: { fileIds, folderId } });
+    if (!this.#opened) throw new Error('Nobody was told what was opened');
+    return this.#opened;
   }
 
   note(title: string): Note {

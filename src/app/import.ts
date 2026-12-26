@@ -1,3 +1,4 @@
+import { decodeText } from '@/library/encoding.ts';
 import { type FileInit, type Library, newNote } from '@/library/library.ts';
 import { typeOf } from '@/library/media.ts';
 import { attachmentTitle, fileNameOf, nameKey, titleFromFileName } from '@/library/names.ts';
@@ -134,21 +135,6 @@ export interface Imported {
   known: number;
   tooLarge: string[];
   unreadable: string[];
-}
-
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
-
-/** Takes the text out of a file, without the invisible mark that some programs put at the start. */
-function decode(data: Uint8Array): string {
-  const start = ((data[0] ?? 0) << 8) | (data[1] ?? 0);
-  if (start === 0xfffe) return new TextDecoder('utf-16le').decode(data);
-  if (start === 0xfeff) return new TextDecoder('utf-16be').decode(data);
-  try {
-    return strictUtf8.decode(data);
-  } catch {
-    // Most likely it is from an old program on Windows. Nothing gets lost this way in any case.
-    return new TextDecoder('windows-1252').decode(data);
-  }
 }
 
 /** The same for two items that can't both be in a folder. */
@@ -313,9 +299,7 @@ export async function importCollection(
 
   const texts = new Map<IncomingFile, string>();
   const readTexts = async (batch: readonly IncomingFile[]) => {
-    for (const { file, data } of await read(batch)) {
-      texts.set(file, decode(data).replace(/\r\n?/g, '\n'));
-    }
+    for (const { file, data } of await read(batch)) texts.set(file, decodeText(data).text);
   };
 
   const createNotes = () => {

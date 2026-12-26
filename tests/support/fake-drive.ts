@@ -138,6 +138,8 @@ export class FakeDrive {
   readonly unlisted = new Set<string>();
   /** File IDs this app is not allowed to change. */
   readonly readOnly = new Set<string>();
+  /** File IDs this app knows nothing about, until someone picks them in Google's own window. */
+  readonly hidden = new Set<string>();
   /** Large files that are on their way, by the ID in their address. */
   readonly uploads = new Map<string, Upload>();
   /** The revisions of a file that can be kept forever. */
@@ -338,12 +340,14 @@ export class FakeDrive {
     if (path === '/files' && method === 'GET') return this.#listFiles(query);
     if (path === '/files' && method === 'POST') {
       if (query.get('uploadType') === 'resumable') return this.#announce(url, headers, body);
-      return this.#create(...this.#body(headers, body, isUpload));
+      const [metadata, content] = this.#body(headers, body, isUpload);
+      return this.#create(metadata, content);
     }
 
     const [, id, isEarlier, revisionId] =
       /^\/files\/([\w-]+)(\/revisions(?:\/(\w+))?)?$/.exec(path) ?? [];
     if (!id) throw new HttpError(404, 'notFound');
+    if (this.hidden.has(id)) throw new HttpError(404, 'notFound');
     const file = this.#file(id);
     if (isEarlier) return this.#revision(method, file, revisionId, query, body);
     if (method === 'GET') return query.get('alt') === 'media' ? file.content : this.#resource(file);
@@ -393,7 +397,7 @@ export class FakeDrive {
     headers: Headers,
     body: Buffer,
     isUpload: boolean,
-  ): [Record<string, unknown>, Content | null] {
+  ): [Record<string, unknown>, Content | null, string?] {
     if (!isUpload) return [JSON.parse(body.toString()) as Record<string, unknown>, null];
     const type = headers.get('content-type') ?? '';
     const boundary = /^multipart\/related; boundary=(.+)$/.exec(type)?.[1];
@@ -412,6 +416,7 @@ export class FakeDrive {
     return [
       JSON.parse(metadata.data.toString()) as Record<string, unknown>,
       asContent(content.data, content.type),
+      content.type,
     ];
   }
 
@@ -479,6 +484,7 @@ export class FakeDrive {
     query: URLSearchParams,
     metadata: Record<string, unknown>,
     content: Content | null,
+    type?: string,
   ): unknown {
     if (this.readOnly.has(file.id)) throw new HttpError(403, 'insufficientFilePermissions');
     const target = query.get('addParents');
@@ -492,8 +498,13 @@ export class FakeDrive {
 
     const patch: Partial<StoredFile> = {};
     if (metadata.name !== undefined) patch.name = String(metadata.name);
+    // A new pin is an edit to Drive, but a new place is not.
+    const isEdit = content !== null || metadata.name !== undefined || metadata.appProperties;
     if (metadata.modifiedTime !== undefined) patch.modifiedTime = String(metadata.modifiedTime);
+    else if (isEdit) patch.modifiedTime = this.#now();
     if (content !== null) patch.content = content;
+    // The type is that of the last upload, unless it says nothing.
+    if (type?.startsWith('text/')) patch.mimeType = type;
     if (metadata.appProperties) {
       const properties = { ...file.appProperties };
       for (const [key, value] of Object.entries(metadata.appProperties)) {
@@ -509,11 +520,11 @@ export class FakeDrive {
 
   #listFiles(query: URLSearchParams): unknown {
     const q = query.get('q') ?? '';
-    const property = /appProperties has { key='(\w+)' and value='(\w+)' }/.exec(q);
+    const property = /appProperties has { key='([\w-]+)' and value='([\w-]+)' }/.exec(q);
     const parents = [...q.matchAll(/'([\w-]+)' in parents/g)].map((match) => match[1] ?? '');
     for (const id of parents) if (id !== this.rootId) this.#file(id);
     const matches = [...this.files.values()].filter((file) => {
-      if (this.unlisted.has(file.id)) return false;
+      if (this.unlisted.has(file.id) || this.hidden.has(file.id)) return false;
       if (q.includes('trashed = false') && file.trashed) return false;
       if (q.includes(`mimeType = '${FOLDER}'`) && file.mimeType !== FOLDER) return false;
       if (property && file.appProperties[property[1] as string] !== property[2]) return false;
@@ -533,7 +544,8 @@ export class FakeDrive {
     // A token from the future is as good as the latest one.
     const start = Math.min(Number(token), this.#readable);
     const end = Math.min(start + 7, this.#readable);
-    const changes = [...new Set(this.#changes.slice(start, end))].map((fileId) => {
+    const mentioned = this.#changes.slice(start, end).filter((id) => !this.hidden.has(id));
+    const changes = [...new Set(mentioned)].map((fileId) => {
       const file = this.files.get(fileId);
       return { fileId, removed: !file, file: file && this.#resource(file) };
     });

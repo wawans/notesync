@@ -1,9 +1,11 @@
+import { encodeText, type TextStyle } from '../library/encoding.ts';
 import { newId } from '../library/ids.ts';
 import type { Library } from '../library/library.ts';
 import {
   attachmentTitle,
   displayTitle,
   fileNameOf,
+  renamed,
   stampedTitle,
   titleFromFileName,
 } from '../library/names.ts';
@@ -45,6 +47,10 @@ const FILES_PER_SYNC = 500;
 const FILE_RETRY = 10 * 60_000;
 /** Someone who has not typed for this long is waiting for the note to be uploaded. */
 const SETTLED = 2_500;
+/** Drive does not take more text than this with a single request. */
+const LARGEST_NOTE = 5 * 2 ** 20;
+/** What has to be copied goes through the memory of this device. */
+const LARGEST_COPY = 100 * 2 ** 20;
 /** Drive's change log should be all it takes. This is in case it ever leaves something out. */
 const COMPARE_ALL_EVERY = 60 * 60_000;
 const STATE_KEY = 'drive';
@@ -85,10 +91,44 @@ export interface SyncReport {
   hasMoreFiles: boolean;
 }
 
+/** Files that someone has picked in Drive. */
+export interface Picked {
+  fileIds: readonly string[];
+  /** Where to show them. */
+  folderId: Id | null;
+}
+
+/** What has become of them. */
+export interface Opened {
+  /** Everything that can be used now, in the order it was picked. */
+  ids: Id[];
+  /** How many of these were here before. */
+  known: number;
+  /** Names of those that only others may change. They were copied instead. */
+  copied: string[];
+  tooLarge: string[];
+  /** Names of what is no file, such as a spreadsheet of Google. */
+  unsupported: string[];
+  /** How many can't be found or read. */
+  failed: number;
+}
+
 export interface EngineOptions {
   onProgress?: (progress: SyncProgress) => void;
+  onOpened?: (opened: Opened) => void;
   timeForFiles?: number;
 }
+
+interface SyncOptions {
+  /** Compares everything, not just what the change log mentions. */
+  full?: boolean;
+  picked?: Picked | null;
+}
+
+type StyledText = Awaited<ReturnType<DriveClient['download']>>;
+
+/** The local folder for each folder in Drive, with null for the top level. */
+type FolderIds = Map<string, Id | null>;
 
 /** The NoteSync folder is gone from Drive while notes here still belong to it. */
 export class RootMissingError extends Error {}
@@ -107,14 +147,20 @@ class RemoteTree {
     this.#isTrashed = new Map([[rootId, false]]);
   }
 
+  isInTrashedFolder({ parentId }: RemoteFile): boolean {
+    return this.#isTrashed.get(parentId ?? '') ?? false;
+  }
+
   /**
    * Returns null for a file in none of the folders so far. Otherwise corrects what it says about
    * the trash: files hear about their folder late, so what counts is the way up to the top.
    */
   add(file: RemoteFile): RemoteFile | null {
-    const isParentTrashed = this.#isTrashed.get(file.parentId ?? '');
-    if (isParentTrashed === undefined) return null;
-    const entry = { ...file, trashed: isParentTrashed || file.explicitlyTrashed };
+    const { parentId, isOutside, explicitlyTrashed } = file;
+    // A file from outside is still there when the folder it was shown in is gone.
+    const isInside = this.#isTrashed.has(parentId ?? '') || isOutside;
+    if (!isInside) return null;
+    const entry = { ...file, trashed: this.isInTrashedFolder(file) || explicitlyTrashed };
     if (file.kind === 'folder') {
       this.#isTrashed.set(file.id, entry.trashed);
       this.folders.push(entry);
@@ -160,6 +206,7 @@ export class SyncEngine {
   readonly #library: Library;
   readonly #drive: DriveClient;
   readonly #onProgress: (progress: SyncProgress) => void;
+  readonly #onOpened: (opened: Opened) => void;
   readonly #timeForFiles: number;
   #report: SyncReport = { conflicts: [], issues: [], hasMoreFiles: false };
   #rootId = '';
@@ -174,6 +221,7 @@ export class SyncEngine {
     this.#library = library;
     this.#drive = drive;
     this.#onProgress = options.onProgress ?? (() => {});
+    this.#onOpened = options.onOpened ?? (() => {});
     this.#timeForFiles = options.timeForFiles ?? TIME_FOR_FILES;
   }
 
@@ -194,9 +242,10 @@ export class SyncEngine {
   }
 
   /** Must not run twice at the same time on the same library. */
-  async sync({ full = false } = {}): Promise<SyncReport> {
+  async sync({ full = false, picked = null }: SyncOptions = {}): Promise<SyncReport> {
     const state = await this.readState();
     if (!state) throw new Error('No Drive account is linked');
+    this.#drive.accountId = state.accountId;
     this.#report = { conflicts: [], issues: [], hasMoreFiles: false };
     // Someone may have done something about it.
     if (full) this.#refused.clear();
@@ -208,13 +257,18 @@ export class SyncEngine {
     let pageToken = log?.nextToken ?? null;
     let { comparedAt = 0 } = state;
     const isDue = Math.abs(Date.now() - comparedAt) > COMPARE_ALL_EVERY;
-    if (full || isDue || !log || news.length > 0) {
+    if (full || picked || isDue || !log || news.length > 0) {
       comparedAt = Date.now();
       // Taken before looking, so that changes made meanwhile show up next time.
       pageToken ??= await this.#drive.startPageToken();
       this.#rootId = await this.#findRoot(state.rootId);
       await this.writeState({ ...state, rootId: this.#rootId, pageToken: null });
       await this.#pull(news);
+    }
+    if (picked) {
+      const opened = await this.#open(picked);
+      await this.#library.flush();
+      this.#onOpened(opened);
     }
 
     this.#library.transact(() => this.#settleFolders());
@@ -233,11 +287,20 @@ export class SyncEngine {
     return this.#report;
   }
 
-  /** Cuts every tie to Drive files, so that the next sync uploads everything as new. */
-  async unlink(): Promise<void> {
+  /**
+   * Cuts every tie to Drive files, so that the next sync uploads everything as new. What is outside
+   * the NoteSync folder does not depend on it, but only the same account can go on using that.
+   */
+  async unlink({ isSameAccount = false } = {}): Promise<void> {
     const library = this.#library;
     library.transact(() => {
       for (const item of library.items()) {
+        if (isSameAccount && item.synced?.isOutside) {
+          // The folders will have other IDs.
+          const synced = { ...item.synced, parentFileId: '', folderId: null };
+          library.putItem({ ...item, synced });
+          continue;
+        }
         // Without its data there is nothing to upload.
         const isOnlyInDrive = isAttachment(item) && !library.hasData(item);
         if (item.purged || isOnlyInDrive) library.removeItem(item.id);
@@ -287,8 +350,9 @@ export class SyncEngine {
       const folder = folders.get(fileId);
       if (!item && !folder) {
         // Something new, if it is in here. A new folder gets a mention of its own.
-        const isInside = file?.parentId === this.#rootId || folders.has(file?.parentId ?? '');
-        return file !== null && file.kind !== null && !file.trashed && (isInside || file.isRoot);
+        if (!file || file.kind === null || file.trashed) return false;
+        const isInside = file.parentId === this.#rootId || folders.has(file.parentId ?? '');
+        return isInside || file.isOutside || file.isRoot;
       }
       if (!file) return true;
       if (item) return !isOlder(file.version, item.version) && !isSameState(item, file);
@@ -307,13 +371,13 @@ export class SyncEngine {
     }
     if (roots.size === 0) {
       for (const { synced } of this.#library.items()) {
-        if (synced && !synced.trashed) throw new RootMissingError();
+        if (synced && !synced.trashed && !synced.isOutside) throw new RootMissingError();
       }
       return this.#createRoot();
     }
     const main = await this.#mergeRoots([...roots.values()]);
     // Another device started over in a new folder. Match up with what is there.
-    if (known?.trashed !== false && knownId) await this.unlink();
+    if (known?.trashed !== false && knownId) await this.unlink({ isSameAccount: true });
     return main;
   }
 
@@ -332,11 +396,10 @@ export class SyncEngine {
     for (const extra of extras) {
       for (const child of await this.#drive.listChildren([extra.id])) {
         if (child.trashed) continue;
-        await this.#drive.update(child.id, {
-          move: { from: extra.id, to: (main as RemoteFile).id },
-        });
+        const { id } = child;
+        await this.#drive.update({ id }, { move: { from: extra.id, to: (main as RemoteFile).id } });
       }
-      await this.#drive.update(extra.id, { trashed: true });
+      await this.#drive.update(extra, { trashed: true });
     }
     return (main as RemoteFile).id;
   }
@@ -366,17 +429,33 @@ export class SyncEngine {
   }
 
   async #readTree(): Promise<RemoteTree> {
+    const tree = new RemoteTree(this.#rootId);
+    const [outside, inside] = await Promise.all([this.#drive.listOutside(), this.#walk(tree)]);
+    const others = outside.filter(({ id }) => !inside.has(id));
+    await pool(others, UPLOADS_AT_ONCE, async (file) => {
+      // Drive takes what is in a folder along to the trash. This file only looks as if it was.
+      const isLeft = tree.isInTrashedFolder(file) && !file.trashed;
+      const change = { trashed: true, modifiedAt: file.modifiedAt };
+      tree.add(isLeft ? await unlessRefused(this.#drive.update(file, change), file) : file);
+    });
+    return tree;
+  }
+
+  /** Goes through all folders from the top down. Returns the IDs of everything that is in them. */
+  async #walk(tree: RemoteTree): Promise<Set<string>> {
     const known = new Set<string>();
     for (const { synced } of this.#library.folders.values()) if (synced) known.add(synced.fileId);
 
-    const tree = new RemoteTree(this.#rootId);
     const visited = new Set([this.#rootId]);
     let level = [this.#rootId];
     while (level.length > 0) {
       const next: string[] = [];
-      for (const child of await this.#drive.listChildren(level)) {
-        if (visited.has(child.id)) continue;
-        visited.add(child.id);
+      for (const listed of await this.#drive.listChildren(level)) {
+        if (visited.has(listed.id)) continue;
+        visited.add(listed.id);
+        // Someone has moved a file from outside in here, which makes it one like all others.
+        const isNew = listed.isOutside && !listed.isInDriveTrash;
+        const child = isNew ? await unlessRefused(this.#drive.takeIn(listed), listed) : listed;
         const isTrashed = tree.add(child)?.trashed;
         // Trashed folders matter once, to learn which of our notes went with them.
         const isFolder = child.kind === 'folder';
@@ -384,7 +463,7 @@ export class SyncEngine {
       }
       level = next;
     }
-    return tree;
+    return visited;
   }
 
   /**
@@ -419,14 +498,14 @@ export class SyncEngine {
   }
 
   /** Returns the local folder for each Drive folder, with null for the top level. */
-  #pullFolders(tree: RemoteTree): Map<string, Id | null> {
+  #pullFolders(tree: RemoteTree): FolderIds {
     const library = this.#library;
     const byFile = new Map<string, Id>();
     for (const folder of library.folders.values()) {
       const fileId = folder.synced?.fileId ?? folder.draftFileId;
       if (fileId) byFile.set(fileId, folder.id);
     }
-    const localIds = new Map<string, Id | null>([[this.#rootId, null]]);
+    const localIds: FolderIds = new Map([[this.#rootId, null]]);
 
     for (const remote of tree.folders) {
       const parentId = localIds.get(remote.parentId ?? '');
@@ -493,7 +572,7 @@ export class SyncEngine {
     return undefined;
   }
 
-  async #pullItems(tree: RemoteTree, folderIds: Map<string, Id | null>): Promise<void> {
+  async #pullItems(tree: RemoteTree, folderIds: FolderIds): Promise<void> {
     const library = this.#library;
     const byFile = new Map<string, Id>();
     for (const item of library.items()) {
@@ -518,7 +597,7 @@ export class SyncEngine {
       const id = byFile.get(file.id);
       if (id === undefined) return !file.trashed;
       const synced = library.item(id)?.synced;
-      const folderId = folderIds.get(file.parentId ?? '');
+      const folderId = folderFor(file, folderIds);
       return (
         !synced ||
         !isSameState(synced, file) ||
@@ -550,54 +629,62 @@ export class SyncEngine {
    * takes the text that NoteSync has written last to tell what is new. It is the same one for every
    * device, no matter which of them were there when it was written.
    */
-  async #download(remote: RemoteFile, known: SyncedText | null): Promise<string> {
+  async #download(remote: RemoteFile, known: SyncedText | null): Promise<StyledText> {
     const { id, written } = remote;
-    const text = await this.#drive.download(id);
-    if (written === null || md5(text) === written) return text;
+    const { text, style } = await this.#drive.download(id);
+    const isOurs = (each: string) => md5(encodeText(each, style)) === written;
+    if (written === null || isOurs(text)) return { text, style };
     const agreed = known?.agreed ?? '';
-    const own = [agreed, known?.uploading ?? ''].find((each) => md5(each) === written);
+    const own = [agreed, known?.uploading ?? ''].find(isOurs);
     const before = own ?? (await this.#drive.downloadEarlier(id, written)) ?? agreed;
     try {
-      return keepLayout(before, text);
+      return { text: keepLayout(before, text), style };
     } catch (error) {
       // An odd layout must never keep a note from being synced.
       console.error('Could not restore the layout', error);
-      return text;
+      return { text, style };
     }
   }
 
-  async #pullNewNote(remote: RemoteFile, folderIds: Map<string, Id | null>): Promise<void> {
-    const folderId = folderIds.get(remote.parentId ?? '');
+  /** Returns null if that has to wait for a full comparison. */
+  async #pullNewNote(remote: RemoteFile, folderIds: FolderIds): Promise<Id | null> {
+    const folderId = folderFor(remote, folderIds);
     if (folderId === undefined) {
       this.#incomplete = true;
-      return;
+      return null;
     }
-    const content = await this.#download(remote, null);
+    const { text: content, style } = await this.#download(remote, null);
     const library = this.#library;
-    library.transact(() => {
+    return library.transact(() => {
       const title = titleFromFileName(remote.name);
       const twin = this.#findTwin(library.notes.values(), title, folderId, (note) => {
         return note.content === content;
       });
-      const note = { ...newItem(remote, title, folderId, twin), content };
+      const note = { ...newItem(remote, title, folderId, twin, style), content };
       library.putItem(note);
       library.putSyncedText({ id: note.id, agreed: content, uploading: null });
+      return note.id;
     });
   }
 
-  #pullNewFile(remote: RemoteFile, folderIds: Map<string, Id | null>): void {
-    const folderId = folderIds.get(remote.parentId ?? '');
+  #pullNewFile(remote: RemoteFile, folderIds: FolderIds): Id | null {
+    const folderId = folderFor(remote, folderIds);
     if (folderId === undefined) {
       this.#incomplete = true;
-      return;
+      return null;
     }
     const library = this.#library;
     const title = attachmentTitle(remote.name);
     const twin = this.#findTwin(library.files.values(), title, folderId, (file) => {
       return file.md5 === remote.md5;
     });
-    const data = { ...dataOf(remote), uploadAddress: null };
-    library.putItem({ ...newItem(remote, title, folderId, twin), ...data });
+    const file = {
+      ...newItem(remote, title, folderId, twin),
+      ...dataOf(remote),
+      uploadAddress: null,
+    };
+    library.putItem(file);
+    return file.id;
   }
 
   /** The same item may be here already, for example because it was imported on both devices. */
@@ -613,6 +700,114 @@ export class SyncEngine {
       if (isFree && isSamePlace && hasSameContent(item)) return item;
     }
     return undefined;
+  }
+
+  // Files from outside the NoteSync folder
+
+  /** Shows files that are somewhere else in Drive, and that stay there. */
+  async #open({ fileIds, folderId }: Picked): Promise<Opened> {
+    const opened: Opened = {
+      ids: [],
+      known: 0,
+      copied: [],
+      tooLarge: [],
+      unsupported: [],
+      failed: 0,
+    };
+    const wanted = new Set(fileIds);
+    const found = new Map<string, Id | null>();
+    await pool(wanted, DOWNLOADS_AT_ONCE, async (fileId) => {
+      this.#onProgress({ direction: 'down', done: found.size, total: wanted.size });
+      try {
+        found.set(fileId, await this.#openFile(fileId, folderId, opened));
+      } catch (error) {
+        if (!(error instanceof DriveError) || error.isRetryable) throw error;
+        opened.failed++;
+        found.set(fileId, null);
+      }
+    });
+    opened.ids = [...wanted].flatMap((fileId) => found.get(fileId) ?? []);
+    return opened;
+  }
+
+  async #openFile(fileId: string, folderId: Id | null, opened: Opened): Promise<Id | null> {
+    const library = this.#library;
+    const known = library.items().find(({ synced }) => synced?.fileId === fileId);
+    if (known && !known.purged) {
+      if (known.trashedAt !== null) library.restore(known.id);
+      opened.known++;
+      return known.id;
+    }
+    // It was just about to be deleted here.
+    if (known) library.removeItem(known.id);
+
+    const file = await this.#drive.get(fileId);
+    if (!file) {
+      opened.failed++;
+      return null;
+    }
+    const { name, kind, size, modifiedAt } = file;
+    if (kind === null || kind === 'folder') {
+      opened.unsupported.push(name);
+      return null;
+    }
+    // Whoever picks a text file wants to read and to change it.
+    const isNote = kind === 'note' || file.type === 'text/plain';
+    if (isNote && size > LARGEST_NOTE) {
+      opened.tooLarge.push(name);
+      return null;
+    }
+
+    const folderIds = this.#knownFolders();
+    // What someone has put into the NoteSync folder in Drive can only be seen once it is picked.
+    const isInside = !file.isOutside && folderIds.has(file.parentId ?? '');
+    const isNew = !file.isOutside && !isInside;
+    const isUnmarked = isNote && kind !== 'note';
+    let shown = file;
+    if (isNew || isUnmarked || file.trashed) {
+      const to = this.#parentFileId(folderId) ?? this.#rootId;
+      const patch: FilePatch = { trashed: false, isNote: isUnmarked, modifiedAt };
+      if (isNew) patch.move = { from: '', to };
+      try {
+        shown = await this.#drive.update({ ...file, isOutside: !isInside }, patch);
+      } catch (error) {
+        if (!(error instanceof DriveError) || error.isRetryable) throw error;
+        return this.#copy(file, isNote, folderId, opened);
+      }
+    }
+    const id =
+      shown.kind === 'note'
+        ? await this.#pullNewNote(shown, folderIds)
+        : this.#pullNewFile(shown, folderIds);
+    // If the folder is not in Drive yet, the place of the file follows with the next upload.
+    if (id !== null && isNew) library.move(id, folderId);
+    return id;
+  }
+
+  /** For files that only others may change. */
+  async #copy(
+    file: RemoteFile,
+    isNote: boolean,
+    folderId: Id | null,
+    opened: Opened,
+  ): Promise<Id | null> {
+    const library = this.#library;
+    const { name, type, createdAt, modifiedAt: updatedAt } = file;
+    let copy: Item | undefined;
+    if (isNote) {
+      const { text: content } = await this.#drive.download(file.id);
+      const title = titleFromFileName(name);
+      copy = library.createNote({ title, content, folderId, createdAt, updatedAt });
+    } else if (file.size > LARGEST_COPY) {
+      opened.tooLarge.push(name);
+      return null;
+    } else {
+      const data = await this.#drive.downloadData(file.id, file.size);
+      const init = { title: name, type, data, folderId, createdAt, updatedAt };
+      [copy] = await library.addFiles([init]);
+    }
+    opened.copied.push(name);
+    return copy?.id ?? null;
   }
 
   /**
@@ -631,12 +826,12 @@ export class SyncEngine {
    * Brings the state of a Drive file into the item that belongs to it. Returns false when that has
    * to wait for a full comparison, in which case the file must not be overwritten either.
    */
-  async #pullItem(id: Id, remote: RemoteFile, folderIds: Map<string, Id | null>): Promise<boolean> {
+  async #pullItem(id: Id, remote: RemoteFile, folderIds: FolderIds): Promise<boolean> {
     const library = this.#library;
     const before = library.item(id)?.synced ?? null;
     if (before && isOlder(remote.version, before.version)) return true;
     const isMoved = remote.parentId !== before?.parentFileId;
-    if (isMoved && !remote.trashed && !folderIds.has(remote.parentId ?? '')) {
+    if (isMoved && !remote.trashed && folderFor(remote, folderIds) === undefined) {
       // Moved to a folder this device has not heard of yet.
       this.#incomplete = true;
       return false;
@@ -665,8 +860,8 @@ export class SyncEngine {
         }
         next.uploadAddress = null;
       } else if (theirs !== null) {
-        agreedRev = this.#mergeInto(next, theirs, texts, remote.modifiedAt);
-        library.putSyncedText({ id, agreed: theirs, uploading: null });
+        agreedRev = this.#mergeInto(next, theirs.text, texts, remote.modifiedAt);
+        library.putSyncedText({ id, agreed: theirs.text, uploading: null });
       }
 
       const remoteTitle =
@@ -677,7 +872,7 @@ export class SyncEngine {
             : titleFromFileName(remote.name);
       if (base && item.title === base.title) next.title = remoteTitle;
 
-      const mapped = folderIds.get(remote.parentId ?? '');
+      const mapped = folderFor(remote, folderIds);
       const remoteFolder = mapped === undefined ? (base?.folderId ?? null) : mapped;
       if (base && item.folderId === base.folderId) next.folderId = remoteFolder;
 
@@ -710,6 +905,7 @@ export class SyncEngine {
         title: remoteTitle,
         folderId: remoteFolder,
         rev: agreedRev,
+        style: theirs ? theirs.style : base?.style,
       });
       library.putItem(next);
       return true;
@@ -774,8 +970,8 @@ export class SyncEngine {
     this.#report.conflicts.push(displayTitle(note.title));
   }
 
-  #knownFolders(): Map<string, Id | null> {
-    const folderIds = new Map<string, Id | null>([[this.#rootId, null]]);
+  #knownFolders(): FolderIds {
+    const folderIds: FolderIds = new Map([[this.#rootId, null]]);
     for (const { id, synced } of this.#library.folders.values()) {
       if (synced) folderIds.set(synced.fileId, id);
     }
@@ -942,7 +1138,7 @@ export class SyncEngine {
           // Out of a trashed folder, it would stay in the trash otherwise.
           patch.trashed = false;
         }
-        remote = await this.#drive.update(synced.fileId, patch);
+        remote = await this.#drive.update({ id: synced.fileId }, patch);
       } else {
         let fileId = folder.draftFileId;
         if (!fileId) {
@@ -1001,7 +1197,7 @@ export class SyncEngine {
     const fileId = folder.synced?.fileId ?? folder.draftFileId;
     if (fileId) {
       try {
-        await this.#drive.update(fileId, { trashed: true });
+        await this.#drive.update({ id: fileId }, { trashed: true });
       } catch (error) {
         if (!(error instanceof DriveError) || error.isRetryable) throw error;
         if (error.status !== 404) {
@@ -1043,7 +1239,7 @@ export class SyncEngine {
 
     let before: RemoteFile | null = null;
     const isRestored = item.synced.trashed && item.trashedAt === null;
-    if (hasUnsyncedContent(item) || isRestored) {
+    if (hasUnsyncedContent(item) || isRestored || item.synced.isOutside) {
       // Drive has no conditional update. Looking right before writing keeps the window in which
       // another device's edit could be overwritten down to a fraction of a second.
       before = await this.#drive.get(item.synced.fileId);
@@ -1063,7 +1259,9 @@ export class SyncEngine {
     const { synced } = item;
     if (!synced) return;
     const patch: FilePatch = {};
-    if (item.title !== synced.title) patch.name = fileNameOf(item);
+    if (item.title !== synced.title) {
+      patch.name = synced.isOutside ? renamed(item, synced.name) : fileNameOf(item);
+    }
     if (item.pinned !== synced.pinned) patch.pinned = item.pinned;
     if ((item.trashedAt !== null) !== synced.trashed) patch.trashed = item.trashedAt !== null;
     if (item.folderId !== synced.folderId) {
@@ -1080,13 +1278,18 @@ export class SyncEngine {
       }
     }
     if (hasUnsyncedContent(item) && !isAttachment(item)) {
-      patch.text = { content: item.content, modifiedAt: item.updatedAt };
+      patch.text = { content: item.content, style: synced.style };
       const texts = await library.syncedText(id);
       library.putSyncedText({ id, agreed: texts?.agreed ?? null, uploading: item.content });
       await library.flush();
     }
+    const isDated = patch.name !== undefined || patch.pinned !== undefined || patch.text;
+    if (isDated || synced.isOutside) {
+      // Drive would take a new pin for an edit, and the note for one that was changed just now.
+      patch.modifiedAt = Math.max(item.updatedAt, before?.modifiedAt ?? 0);
+    }
 
-    const remote = await this.#drive.update(synced.fileId, patch);
+    const remote = await this.#drive.update(before ?? { id: synced.fileId }, patch);
     await this.#recordUpload(item, patch, remote);
     if (patch.text && before) await this.#keepReplaced(before, remote.size);
   }
@@ -1119,7 +1322,7 @@ export class SyncEngine {
     if (item.trashedAt !== null) {
       // Deleted before we learned whether the first upload had worked.
       const remote = await this.#drive.get(draftFileId);
-      if (remote && !remote.trashed) await this.#drive.update(draftFileId, { trashed: true });
+      if (remote && !remote.trashed) await this.#drive.update(remote, { trashed: true });
       const current = library.item(id);
       if (current?.purged) library.removeItem(id);
       else if (current) library.putItem(unlinked(current));
@@ -1198,7 +1401,7 @@ export class SyncEngine {
     if (!to || to === from) return;
     const folder = await this.#drive.get(from);
     if (folder && !folder.trashed) return;
-    const moved = await this.#drive.update(remote.id, { move: { from, to }, trashed: false });
+    const moved = await this.#drive.update(remote, { move: { from, to }, trashed: false });
     await this.#catchUp(id, moved);
   }
 
@@ -1227,11 +1430,11 @@ export class SyncEngine {
     if (!isChangedElsewhere) agreed.version = remote.version;
     // Drive does not restore a file into a trashed folder but takes it to the top. That happens
     // when the folder was trashed just now. The next comparison finds a new place for the item.
-    const isAstray =
-      patch?.trashed === false && !patch.move && remote.parentId !== before?.parentFileId;
+    const isElsewhere = !remote.isOutside && remote.parentId !== before?.parentFileId;
+    const isAstray = patch?.trashed === false && !patch.move && isElsewhere;
     if (isAstray) {
       this.#incomplete = true;
-      await this.#drive.update(remote.id, { trashed: true });
+      await this.#drive.update(remote, { trashed: true });
     }
 
     library.transact(() => {
@@ -1306,10 +1509,35 @@ function split<T>(items: readonly T[], isFirst: (item: T) => boolean): [T[], T[]
   return [items.filter(isFirst), items.filter((item) => !isFirst(item))];
 }
 
+/** Resolves with the file as it was if Drive says no to a change that is not worth an error. */
+async function unlessRefused(change: Promise<RemoteFile>, file: RemoteFile): Promise<RemoteFile> {
+  try {
+    return await change;
+  } catch (error) {
+    if (error instanceof DriveError && !error.isRetryable) return file;
+    throw error;
+  }
+}
+
+/**
+ * The folder of a file. Undefined if this device has not heard of it yet. What is shown here from
+ * outside can't get lost together with a folder, so it moves to the top.
+ */
+function folderFor(file: RemoteFile, folderIds: FolderIds): Id | null | undefined {
+  const folderId = folderIds.get(file.parentId ?? '');
+  return folderId === undefined && file.isOutside && !file.trashed ? null : folderId;
+}
+
 const dataOf = ({ type, size, md5: checksum }: RemoteFile) => ({ type, size, md5: checksum });
 
 /** Everything about an item that comes from Drive for the first time, apart from its content. */
-function newItem(remote: RemoteFile, title: string, folderId: Id | null, twin?: Item) {
+function newItem(
+  remote: RemoteFile,
+  title: string,
+  folderId: Id | null,
+  twin?: Item,
+  style?: TextStyle,
+) {
   const rev = newId();
   return {
     id: twin?.id ?? newId(),
@@ -1322,7 +1550,7 @@ function newItem(remote: RemoteFile, title: string, folderId: Id | null, twin?: 
     purged: false,
     rev,
     draftFileId: null,
-    synced: syncedItem(remote, { title, folderId, rev }),
+    synced: syncedItem(remote, { title, folderId, rev, style }),
   };
 }
 
@@ -1349,9 +1577,12 @@ function syncedFolder(remote: RemoteFile, parentId: Id | null): SyncedFolder {
 
 function syncedItem(
   remote: RemoteFile,
-  local: { title: string; folderId: Id | null; rev: string },
+  local: { title: string; folderId: Id | null; rev: string; style?: TextStyle | undefined },
 ): SyncedItem {
+  const { hasBom, hasCrlf } = local.style ?? {};
   return {
+    ...(remote.isOutside && { isOutside: true }),
+    ...((hasBom || hasCrlf) && { style: local.style }),
     fileId: remote.id,
     version: remote.version,
     name: remote.name,
@@ -1376,6 +1607,7 @@ function isSameState(synced: SyncedItem, remote: RemoteFile): boolean {
     synced.name === remote.name &&
     synced.parentFileId === remote.parentId &&
     synced.pinned === remote.pinned &&
-    synced.trashed === remote.trashed
+    synced.trashed === remote.trashed &&
+    (synced.isOutside ?? false) === remote.isOutside
   );
 }

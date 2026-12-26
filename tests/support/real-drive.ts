@@ -55,6 +55,7 @@ interface SeenFile {
   name: string;
   mimeType: string;
   parents?: string[];
+  modifiedTime: string;
   explicitlyTrashed: boolean;
   appProperties?: Record<string, string>;
   /** Folders and name, starting in the folder of the test. */
@@ -335,7 +336,8 @@ export class RealDrive {
       const params = new URLSearchParams({
         q,
         pageSize: '1000',
-        fields: 'nextPageToken,files(id,name,mimeType,parents,explicitlyTrashed,appProperties)',
+        fields:
+          'nextPageToken,files(id,name,mimeType,parents,modifiedTime,explicitlyTrashed,appProperties)',
       });
       if (pageToken) params.set('pageToken', pageToken);
       const page: { files: SeenFile[]; nextPageToken?: string } = await ask(

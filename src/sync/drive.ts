@@ -1,3 +1,4 @@
+import { decodeText, encodeText, type TextStyle } from '../library/encoding.ts';
 import { newId } from '../library/ids.ts';
 import { pickSuperfluous } from '../library/versions.ts';
 import { md5 } from './md5.ts';
@@ -21,6 +22,23 @@ export interface RootFolder {
 
 const ROOT: RootFolder = { name: 'NoteSync', mark: 'root' };
 const MARK = 'notesync';
+
+/**
+ * Notes on files that were in Drive already and stay where they are. Nobody sees them, except for
+ * this app. That goes for everyone who uses it with the same file, so each account has its own.
+ */
+const marksFor = (accountId: string) => ({
+  /** Says that NoteSync shows the file. The value is the mark of the root folder. */
+  outside: `outside-${accountId}`,
+  /** The ID of the folder it is shown in. */
+  folder: `folder-${accountId}`,
+  pinned: `pinned-${accountId}`,
+  /** When it went to the trash of NoteSync. Drive knows nothing about that. */
+  trashed: `trashed-${accountId}`,
+});
+
+/** Files from outside can be in the shared drives of a company as well. */
+const SHARED_DRIVES = { supportsAllDrives: 'true' };
 
 const MAX_RETRIES = 5;
 const MAX_BACKOFF = 32_000;
@@ -69,6 +87,13 @@ export interface RemoteFile {
   type: string;
   size: number;
   parentId: string | null;
+  /**
+   * The file was in Drive already and stays where it is. NoteSync only shows it, so `parentId` is
+   * the folder it is shown in, and `trashed` can mean that it is just in the trash of NoteSync.
+   */
+  isOutside: boolean;
+  /** In the trash of Drive itself, whatever the reason. */
+  isInDriveTrash: boolean;
   /** Files follow their folder into the trash and back out, but only after some seconds. */
   trashed: boolean;
   /** False when only a folder around it is in the trash. */
@@ -120,12 +145,20 @@ export interface TokenSource {
   invalidate(token?: string): void;
 }
 
+/** What has to be known about a file to change it. */
+export type FileRef = Pick<RemoteFile, 'id'> &
+  Partial<Pick<RemoteFile, 'isOutside' | 'isInDriveTrash' | 'type'>>;
+
 export interface FilePatch {
   name?: string;
   move?: { from: string; to: string };
   pinned?: boolean;
   trashed?: boolean;
-  text?: { content: string; modifiedAt: number };
+  text?: { content: string; style?: TextStyle };
+  /** For a text file that is a note, although its name and type don't say so. */
+  isNote?: boolean;
+  /** Left out, Drive takes any change but a move for an edit that was made right now. */
+  modifiedAt?: number;
 }
 
 /** A file that is not a note, on its way to Drive. */
@@ -164,25 +197,29 @@ interface RevisionResource {
   lastModifyingUser?: { displayName?: string; me?: boolean };
 }
 
-function kindOf({ mimeType, name }: FileResource): RemoteFile['kind'] {
+function kindOf({ mimeType, name, appProperties }: FileResource): RemoteFile['kind'] {
   if (mimeType === FOLDER_TYPE) return 'folder';
   if (mimeType.startsWith('application/vnd.google-apps.')) return null;
-  if (mimeType === MARKDOWN_TYPE) return 'note';
+  if (mimeType === MARKDOWN_TYPE || appProperties?.kind === 'note') return 'note';
   // Not everyone who uploads something knows about Markdown.
   const isText = mimeType.startsWith('text/') || mimeType === 'application/octet-stream';
   return isText && /\.(md|markdown)$/i.test(name) ? 'note' : 'file';
 }
 
-function toRemoteFile(file: FileResource, rootMark: string): RemoteFile {
-  return {
+function toRemoteFile(file: FileResource, rootMark: string, accountId: string): RemoteFile {
+  const properties = file.appProperties ?? {};
+  const isInDriveTrash = file.trashed ?? false;
+  const remote: RemoteFile = {
     id: file.id,
     name: file.name,
-    isRoot: file.appProperties?.[MARK] === rootMark,
+    isRoot: properties[MARK] === rootMark,
     kind: kindOf(file),
     type: file.mimeType,
     size: Number(file.size ?? 0),
     parentId: file.parents?.[0] ?? null,
-    trashed: file.trashed ?? false,
+    isOutside: false,
+    isInDriveTrash,
+    trashed: isInDriveTrash,
     explicitlyTrashed: file.explicitlyTrashed ?? false,
     trashedAt: file.trashedTime ? Date.parse(file.trashedTime) : null,
     version: file.version,
@@ -190,10 +227,36 @@ function toRemoteFile(file: FileResource, rootMark: string): RemoteFile {
     md5: file.md5Checksum ?? '',
     createdAt: Date.parse(file.createdTime),
     modifiedAt: Date.parse(file.modifiedTime),
-    pinned: file.appProperties?.pinned === '1',
-    written: file.appProperties?.written ?? null,
+    pinned: properties.pinned === '1',
+    written: properties.written ?? null,
+  };
+  const marks = marksFor(accountId);
+  if (properties[marks.outside] !== rootMark) return remote;
+  const trashedAt = properties[marks.trashed];
+  const isTrashed = isInDriveTrash || trashedAt !== undefined;
+  return {
+    ...remote,
+    isOutside: true,
+    parentId: properties[marks.folder] ?? null,
+    pinned: properties[marks.pinned] === '1',
+    trashed: isTrashed,
+    // It makes no difference if that is because of a folder, since nobody here knows that one.
+    explicitlyTrashed: isTrashed,
+    trashedAt: trashedAt === undefined ? remote.trashedAt : Number(trashedAt),
   };
 }
+
+/** Null removes a property, undefined leaves it as it is. */
+type Properties = Record<string, string | null | undefined>;
+
+const flag = (value: boolean | undefined): string | null | undefined =>
+  value === undefined ? undefined : value ? '1' : null;
+
+const unlessEmpty = (properties: Properties): Properties | undefined =>
+  Object.values(properties).some((value) => value !== undefined) ? properties : undefined;
+
+const timestamp = (at: number | undefined): string | undefined =>
+  at === undefined ? undefined : new Date(at).toISOString();
 
 /** Drive versions are 64-bit counters sent as strings. */
 export function isOlder(version: string, than: string): boolean {
@@ -264,6 +327,8 @@ export interface DriveClientOptions {
 /** The parts of the Drive v3 REST API that NoteSync uses, called straight from the browser. */
 export class DriveClient {
   readonly root: RootFolder;
+  /** Whose NoteSync this is. It takes that to know which files from outside belong to it. */
+  accountId = '';
   readonly #tokens: TokenSource;
   readonly #fetch: typeof fetch;
   readonly #sleep: (ms: number) => Promise<void>;
@@ -323,9 +388,13 @@ export class DriveClient {
     return this.#request(url, init, (response) => response.json() as Promise<T>);
   }
 
+  #understand(file: FileResource): RemoteFile {
+    return toRemoteFile(file, this.root.mark, this.accountId);
+  }
+
   async #file(url: string, init: RequestInit, size = 0): Promise<RemoteFile> {
     const read = (response: Response) => response.json() as Promise<FileResource>;
-    return toRemoteFile(await this.#request(url, init, read, size), this.root.mark);
+    return this.#understand(await this.#request(url, init, read, size));
   }
 
   async #search(q: string): Promise<RemoteFile[]> {
@@ -337,12 +406,14 @@ export class DriveClient {
         spaces: 'drive',
         pageSize: '1000',
         fields: `nextPageToken,files(${FILE_FIELDS})`,
+        ...SHARED_DRIVES,
+        includeItemsFromAllDrives: 'true',
       });
       if (pageToken) params.set('pageToken', pageToken);
       const page = await this.#json<{ files: FileResource[]; nextPageToken?: string }>(
         `${API}/files?${params}`,
       );
-      files.push(...page.files.map((file) => toRemoteFile(file, this.root.mark)));
+      files.push(...page.files.map((file) => this.#understand(file)));
       pageToken = page.nextPageToken ?? '';
     } while (pageToken);
     return files;
@@ -372,31 +443,36 @@ export class DriveClient {
     return pages.flat();
   }
 
+  /** All files that stay where they are, trashed ones included. */
+  listOutside(): Promise<RemoteFile[]> {
+    const { outside } = marksFor(this.accountId);
+    return this.#search(`appProperties has { key='${outside}' and value='${this.root.mark}' }`);
+  }
+
   /** Null when the file no longer exists or this app may no longer see it. */
   async get(fileId: string): Promise<RemoteFile | null> {
     try {
-      return await this.#file(`${API}/files/${fileId}?fields=${FILE_FIELDS}`, {});
+      const params = new URLSearchParams({ fields: FILE_FIELDS, ...SHARED_DRIVES });
+      return await this.#file(`${API}/files/${fileId}?${params}`, {});
     } catch (error) {
       if (error instanceof DriveError && error.status === 404) return null;
       throw error;
     }
   }
 
-  async #text(path: string): Promise<string> {
-    const text = await this.#request(`${API}/files/${path}?alt=media`, {}, (response) =>
-      response.text(),
-    );
-    // The editor works with \n, so Windows line endings would show up as phantom changes.
-    return text.replace(/\r\n?/g, '\n');
-  }
-
-  download(fileId: string): Promise<string> {
-    return this.#text(fileId);
-  }
-
-  downloadData(fileId: string, size: number): Promise<ArrayBuffer> {
+  #data(path: string, params: Record<string, string>, size = 0): Promise<ArrayBuffer> {
+    const query = new URLSearchParams({ alt: 'media', ...params });
     const read = (response: Response) => response.arrayBuffer();
-    return this.#request(`${API}/files/${fileId}?alt=media`, {}, read, size);
+    return this.#request(`${API}/files/${path}?${query}`, {}, read, size);
+  }
+
+  downloadData(fileId: string, size = 0): Promise<ArrayBuffer> {
+    return this.#data(fileId, SHARED_DRIVES, size);
+  }
+
+  /** What a file says, and how that was put into it. */
+  async download(fileId: string): Promise<{ text: string; style: TextStyle }> {
+    return decodeText(new Uint8Array(await this.downloadData(fileId)));
   }
 
   /** Everything that was in a file as far as Drive still knows, up to what is in it now. */
@@ -418,8 +494,9 @@ export class DriveClient {
     }));
   }
 
-  downloadRevision(fileId: string, revisionId: string): Promise<string> {
-    return this.#text(`${fileId}/revisions/${revisionId}`);
+  async downloadRevision(fileId: string, revisionId: string): Promise<string> {
+    const data = await this.#data(`${fileId}/revisions/${revisionId}`, {});
+    return decodeText(new Uint8Array(data)).text;
   }
 
   /** What was in the file before, or null if Drive has forgotten it. */
@@ -559,38 +636,69 @@ export class DriveClient {
     } catch (cause) {
       throw new OfflineError('Google Drive is out of reach', { cause });
     }
-    if (response.ok) return toRemoteFile(JSON.parse(body) as FileResource, this.root.mark);
+    if (response.ok) return this.#understand(JSON.parse(body) as FileResource);
     if (response.status !== 308) throw parseError(response.status, body);
     const last = /-(\d+)$/.exec(response.headers.get('Range') ?? '')?.[1];
     return last === undefined ? 0 : Number(last) + 1;
   }
 
-  update(fileId: string, patch: FilePatch): Promise<RemoteFile> {
-    const params = new URLSearchParams({ fields: FILE_FIELDS });
-    if (patch.move) {
-      params.set('addParents', patch.move.to);
-      params.set('removeParents', patch.move.from);
+  /** Of a file from outside, others only notice a new name and what it says. */
+  update(file: FileRef, patch: FilePatch): Promise<RemoteFile> {
+    const { move, trashed, text } = patch;
+    const params = new URLSearchParams({ fields: FILE_FIELDS, ...SHARED_DRIVES });
+    if (move && !file.isOutside) {
+      params.set('addParents', move.to);
+      params.set('removeParents', move.from);
     }
+    const content = text && encodeText(text.content, text.style);
+    // Unless someone put the file itself into the trash of Drive. Not everyone may take it out.
+    const isOnlyOutHere = file.isOutside && (trashed || !file.isInDriveTrash);
     const metadata = {
       name: patch.name,
-      trashed: patch.trashed,
-      modifiedTime: patch.text && new Date(patch.text.modifiedAt).toISOString(),
-      appProperties:
-        patch.pinned === undefined && !patch.text
-          ? undefined
-          : {
-              // Null removes the property.
-              pinned: patch.pinned === undefined ? undefined : patch.pinned ? '1' : null,
-              written: patch.text && md5(patch.text.content),
-            },
+      modifiedTime: timestamp(patch.modifiedAt),
+      trashed: isOnlyOutHere ? undefined : trashed,
+      appProperties: unlessEmpty({
+        ...(file.isOutside ? this.#marksAfter(patch) : { pinned: flag(patch.pinned) }),
+        kind: patch.isNote ? 'note' : undefined,
+        written: content === undefined ? undefined : md5(content),
+      }),
     };
-    if (!patch.text) {
-      return this.#file(`${API}/files/${fileId}?${params}`, { method: 'PATCH', ...json(metadata) });
+    if (content === undefined) {
+      return this.#file(`${API}/files/${file.id}?${params}`, {
+        method: 'PATCH',
+        ...json(metadata),
+      });
     }
     params.set('uploadType', 'multipart');
-    return this.#file(`${UPLOAD_API}/files/${fileId}?${params}`, {
+    const isOther = file.isOutside && file.type?.startsWith('text/');
+    const type = isOther ? `${file.type}; charset=UTF-8` : MARKDOWN_TEXT;
+    return this.#file(`${UPLOAD_API}/files/${file.id}?${params}`, {
       method: 'PATCH',
-      ...multipart(metadata, MARKDOWN_TEXT, patch.text.content),
+      ...multipart(metadata, type, content),
+    });
+  }
+
+  #marksAfter({ move, pinned, trashed }: FilePatch): Properties {
+    const marks = marksFor(this.accountId);
+    return {
+      // The first place a file gets is what makes NoteSync show it.
+      [marks.outside]: move && this.root.mark,
+      [marks.folder]: move?.to,
+      [marks.pinned]: flag(pinned),
+      [marks.trashed]: trashed === undefined ? undefined : trashed ? String(Date.now()) : null,
+    };
+  }
+
+  /** For a file from outside that someone has moved in here. From now on it is like all others. */
+  takeIn({ id, pinned, modifiedAt }: RemoteFile): Promise<RemoteFile> {
+    const params = new URLSearchParams({ fields: FILE_FIELDS });
+    const marks = Object.values(marksFor(this.accountId)).map((mark) => [mark, null]);
+    return this.#file(`${API}/files/${id}?${params}`, {
+      method: 'PATCH',
+      ...json({
+        modifiedTime: timestamp(modifiedAt),
+        appProperties: { ...Object.fromEntries(marks), pinned: flag(pinned) },
+      }),
     });
   }
 
@@ -614,7 +722,8 @@ export class DriveClient {
         spaces: 'drive',
         pageSize: '1000',
         includeRemoved: 'true',
-        restrictToMyDrive: 'true',
+        ...SHARED_DRIVES,
+        includeItemsFromAllDrives: 'true',
         fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))`,
       });
       const page = await this.#json<{
@@ -625,7 +734,7 @@ export class DriveClient {
       for (const { fileId, removed, file } of page.changes) {
         const isGone = removed || !file;
         if (fileId) {
-          changes.push({ fileId, file: isGone ? null : toRemoteFile(file, this.root.mark) });
+          changes.push({ fileId, file: isGone ? null : this.#understand(file) });
         }
       }
       if (!page.nextPageToken) return { changes, nextToken: page.newStartPageToken ?? pageToken };
