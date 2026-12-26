@@ -13,10 +13,13 @@ import {
   snippetOf,
   titleFromContent,
 } from '@/app/notes.ts';
-import { readPreferences } from '@/app/preferences.ts';
+import { getPreferences, readPreferences, setPreferences } from '@/app/preferences.ts';
+import { forgetsAfterAWeek, notesOnlyHere, remindLater } from '@/app/reminder.ts';
 import { hrefOf, parseRoute, type Route } from '@/app/route.ts';
 import { buildArchive, importNotes, readFiles } from '@/app/transfer.ts';
+import { addWelcomeNote } from '@/app/welcome.ts';
 import { Library } from '@/library/library.ts';
+import type { SyncedNote } from '@/library/types.ts';
 
 let library: Library;
 
@@ -58,7 +61,9 @@ describe('preferences', () => {
   it('ignore what they do not know', () => {
     const defaults = readPreferences(null);
     expect(
-      readPreferences('{"mode":"split","theme":"pink","sort":3,"closedFolders":["a",1]}'),
+      readPreferences(
+        '{"mode":"split","theme":"pink","sort":3,"closedFolders":["a",1],"remindAt":"soon"}',
+      ),
     ).toEqual({
       ...defaults,
       mode: 'split',
@@ -66,6 +71,66 @@ describe('preferences', () => {
     });
     expect(readPreferences('broken')).toEqual(defaults);
     expect(readPreferences('null')).toEqual(defaults);
+  });
+});
+
+describe('the warning about notes that are only in this browser', () => {
+  const LONG = 'Something that took a while to write, and nobody wants to do that again. '.repeat(
+    2,
+  );
+  const found = () => notesOnlyHere(library.getSnapshot().notes);
+  /** As if the note had been uploaded. */
+  const markSynced = (id: string) => {
+    const note = library.notes.get(id);
+    if (!note) throw new Error('No such note');
+    const { title, folderId, pinned, rev } = note;
+    const synced = { fileId: 'f', trashed: false, title, folderId, pinned, rev } as SyncedNote;
+    library.putNote({ ...note, synced });
+  };
+
+  it('waits until there is something to lose', async () => {
+    const welcome = await addWelcomeNote(library);
+    expect(found()).toBeNull();
+    // Someone checks off a task to see what happens.
+    const { id = '', content = '' } = welcome ?? {};
+    library.setContent(id, content.replace('- [ ]', '- [x]'));
+    add('Test', 'abc');
+    expect(found()).toBeNull();
+    library.trashNote(add('Gone', LONG).id);
+    expect(found()).toBeNull();
+    library.setContent(id, `${content}\n${LONG}`);
+    expect(found()).toEqual({ count: 2, isAll: true });
+  });
+
+  it('leaves out what is in Google Drive', () => {
+    const { id } = add('Uploaded', LONG);
+    markSynced(id);
+    expect(found()).toBeNull();
+    add('New', LONG);
+    expect(found()).toEqual({ count: 1, isAll: false });
+    library.setContent(id, `${LONG}, changed`);
+    expect(found()).toEqual({ count: 2, isAll: true });
+  });
+
+  it('comes back after two weeks, and then hardly ever', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    setPreferences({ remindAt: 0 });
+    remindLater(1000);
+    expect(getPreferences().remindAt).toBe(1000 + 14 * DAY);
+    remindLater(20 * DAY);
+    expect(getPreferences().remindAt).toBe(110 * DAY);
+  });
+
+  it.each([
+    ['Safari on a Mac', 'Macintosh; Intel Mac OS X 10_15_7', 'Version/26.1 Safari/605.1.15', true],
+    ['Safari on an iPhone', 'iPhone; CPU iPhone OS 26_1', 'Version/26.1 Mobile Safari/604.1', true],
+    ['Chrome on an iPhone', 'iPhone; CPU iPhone OS 26_1', 'CriOS/143.0 Safari/604.1', true],
+    ['Chrome', 'X11; Linux x86_64', 'Chrome/143.0.0.0 Safari/537.36', false],
+    ['Edge', 'Windows NT 10.0; Win64; x64', 'Chrome/143.0.0.0 Safari/537.36 Edg/143.0', false],
+  ])('knows how long %s remembers', (_name, system, rest, forgets) => {
+    const userAgent = `Mozilla/5.0 (${system}) AppleWebKit/605.1.15 (KHTML, like Gecko) ${rest}`;
+    expect(forgetsAfterAWeek(userAgent, false)).toBe(forgets);
+    expect(forgetsAfterAWeek(userAgent, true)).toBe(false);
   });
 });
 

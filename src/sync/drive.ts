@@ -1,4 +1,5 @@
 import { newId } from '../library/ids.ts';
+import { md5 } from './md5.ts';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -7,8 +8,17 @@ const MARKDOWN_TYPE = 'text/markdown';
 const FILE_FIELDS =
   'id,name,mimeType,parents,trashed,explicitlyTrashed,trashedTime,version,md5Checksum,createdTime,modifiedTime,appProperties';
 
-/** Private to this app and invisible in the Drive interface. */
-const ROOT_MARK = { notesync: 'root' };
+/** The folder that holds all notes. */
+export interface RootFolder {
+  name: string;
+  /** Tells it apart from other folders. Private to this app and invisible in the Drive interface. */
+  mark: string;
+  /** Only tests put it anywhere else than at the top. */
+  parentId?: string;
+}
+
+const ROOT: RootFolder = { name: 'NoteSync', mark: 'root' };
+const MARK = 'notesync';
 
 const MAX_RETRIES = 5;
 const MAX_BACKOFF = 32_000;
@@ -44,11 +54,14 @@ export class DriveError extends Error {
 export interface RemoteFile {
   id: string;
   name: string;
+  /** The folder that holds all notes, or one that another device made for the same purpose. */
+  isRoot: boolean;
   isFolder: boolean;
   isMarkdown: boolean;
   parentId: string | null;
+  /** Files follow their folder into the trash and back out, but only after some seconds. */
   trashed: boolean;
-  /** False when only a parent folder is in the trash. */
+  /** False when only a folder around it is in the trash. */
   explicitlyTrashed: boolean;
   trashedAt: number | null;
   version: string;
@@ -56,12 +69,17 @@ export interface RemoteFile {
   createdAt: number;
   modifiedAt: number;
   pinned: boolean;
+  /**
+   * The MD5 of the text that NoteSync has written last. Other programs leave this as it is when they
+   * change the file, which gives them away.
+   */
+  written: string | null;
 }
 
 export interface RemoteChange {
   fileId: string;
   /** Null when the file is gone or out of reach. */
-  file: { version: string; trashed: boolean } | null;
+  file: RemoteFile | null;
 }
 
 export interface Account {
@@ -99,11 +117,12 @@ interface FileResource {
   appProperties?: Record<string, string>;
 }
 
-function toRemoteFile(file: FileResource): RemoteFile {
+function toRemoteFile(file: FileResource, rootMark: string): RemoteFile {
   const isGoogleType = file.mimeType.startsWith('application/vnd.google-apps.');
   return {
     id: file.id,
     name: file.name,
+    isRoot: file.appProperties?.[MARK] === rootMark,
     isFolder: file.mimeType === FOLDER_TYPE,
     isMarkdown:
       !isGoogleType && (file.mimeType === MARKDOWN_TYPE || /\.(md|markdown)$/i.test(file.name)),
@@ -116,6 +135,7 @@ function toRemoteFile(file: FileResource): RemoteFile {
     createdAt: Date.parse(file.createdTime),
     modifiedAt: Date.parse(file.modifiedTime),
     pinned: file.appProperties?.pinned === '1',
+    written: file.appProperties?.written ?? null,
   };
 }
 
@@ -158,17 +178,20 @@ function json(body: object): RequestInit {
 
 export interface DriveClientOptions {
   tokens: TokenSource;
+  root?: RootFolder;
   fetcher?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
 
 /** The parts of the Drive v3 REST API that NoteSync uses, called straight from the browser. */
 export class DriveClient {
+  readonly root: RootFolder;
   readonly #tokens: TokenSource;
   readonly #fetch: typeof fetch;
   readonly #sleep: (ms: number) => Promise<void>;
 
-  constructor({ tokens, fetcher, sleep }: DriveClientOptions) {
+  constructor({ tokens, root, fetcher, sleep }: DriveClientOptions) {
+    this.root = root ?? ROOT;
     this.#tokens = tokens;
     // Unbound, window.fetch throws "Illegal invocation".
     this.#fetch = fetcher ?? ((input, init) => fetch(input, init));
@@ -215,7 +238,7 @@ export class DriveClient {
   }
 
   async #file(url: string, init: RequestInit): Promise<RemoteFile> {
-    return toRemoteFile(await this.#json<FileResource>(url, init));
+    return toRemoteFile(await this.#json<FileResource>(url, init), this.root.mark);
   }
 
   async #search(q: string): Promise<RemoteFile[]> {
@@ -232,7 +255,7 @@ export class DriveClient {
       const page = await this.#json<{ files: FileResource[]; nextPageToken?: string }>(
         `${API}/files?${params}`,
       );
-      files.push(...page.files.map(toRemoteFile));
+      files.push(...page.files.map((file) => toRemoteFile(file, this.root.mark)));
       pageToken = page.nextPageToken ?? '';
     } while (pageToken);
     return files;
@@ -247,9 +270,8 @@ export class DriveClient {
 
   /** Usually one. Two devices that connect at the same moment can create two. */
   findRoots(): Promise<RemoteFile[]> {
-    const [[key, value] = []] = Object.entries(ROOT_MARK);
     return this.#search(
-      `mimeType = '${FOLDER_TYPE}' and trashed = false and appProperties has { key='${key}' and value='${value}' }`,
+      `mimeType = '${FOLDER_TYPE}' and trashed = false and appProperties has { key='${MARK}' and value='${this.root.mark}' }`,
     );
   }
 
@@ -273,12 +295,30 @@ export class DriveClient {
     }
   }
 
-  async download(fileId: string): Promise<string> {
-    const text = await this.#request(`${API}/files/${fileId}?alt=media`, {}, (response) =>
+  async #text(path: string): Promise<string> {
+    const text = await this.#request(`${API}/files/${path}?alt=media`, {}, (response) =>
       response.text(),
     );
     // The editor works with \n, so Windows line endings would show up as phantom changes.
     return text.replace(/\r\n?/g, '\n');
+  }
+
+  download(fileId: string): Promise<string> {
+    return this.#text(fileId);
+  }
+
+  /** What was in the file before. Drive forgets that after 30 days, or sooner if a lot happens. */
+  async downloadEarlier(fileId: string, checksum: string): Promise<string | null> {
+    try {
+      const { revisions } = await this.#json<{ revisions: { id: string; md5Checksum?: string }[] }>(
+        `${API}/files/${fileId}/revisions?pageSize=1000&fields=revisions(id,md5Checksum)`,
+      );
+      const match = revisions.find(({ md5Checksum }) => md5Checksum === checksum);
+      return match ? await this.#text(`${fileId}/revisions/${match.id}`) : null;
+    } catch (error) {
+      if (error instanceof DriveError && !error.isRetryable) return null;
+      throw error;
+    }
   }
 
   async generateIds(count: number): Promise<string[]> {
@@ -292,7 +332,7 @@ export class DriveClient {
     id: string;
     name: string;
     parentId?: string;
-    isRoot?: boolean;
+    mark?: string;
   }): Promise<RemoteFile> {
     return this.#file(`${API}/files?fields=${FILE_FIELDS}`, {
       method: 'POST',
@@ -301,7 +341,7 @@ export class DriveClient {
         name: folder.name,
         mimeType: FOLDER_TYPE,
         parents: folder.parentId ? [folder.parentId] : undefined,
-        appProperties: folder.isRoot ? ROOT_MARK : undefined,
+        appProperties: folder.mark ? { [MARK]: folder.mark } : undefined,
       }),
     });
   }
@@ -325,7 +365,10 @@ export class DriveClient {
           parents: [file.parentId],
           createdTime: new Date(file.createdAt).toISOString(),
           modifiedTime: new Date(file.modifiedAt).toISOString(),
-          appProperties: file.pinned ? { pinned: '1' } : undefined,
+          appProperties: {
+            pinned: file.pinned ? '1' : undefined,
+            written: md5(file.content),
+          },
         },
         file.content,
       ),
@@ -342,8 +385,14 @@ export class DriveClient {
       name: patch.name,
       trashed: patch.trashed,
       modifiedTime: patch.text && new Date(patch.text.modifiedAt).toISOString(),
-      // Null removes the property.
-      appProperties: patch.pinned === undefined ? undefined : { pinned: patch.pinned ? '1' : null },
+      appProperties:
+        patch.pinned === undefined && !patch.text
+          ? undefined
+          : {
+              // Null removes the property.
+              pinned: patch.pinned === undefined ? undefined : patch.pinned ? '1' : null,
+              written: patch.text && md5(patch.text.content),
+            },
     };
     if (!patch.text) {
       return this.#file(`${API}/files/${fileId}?${params}`, { method: 'PATCH', ...json(metadata) });
@@ -362,7 +411,10 @@ export class DriveClient {
     return startPageToken;
   }
 
-  /** Everything that changed since the token was issued, and the token to use next time. */
+  /**
+   * Everything that changed since the token was issued, and the token to use next time. The log is
+   * a few seconds behind. What it does not mention yet, it will mention after that next token.
+   */
   async changesSince(token: string): Promise<{ changes: RemoteChange[]; nextToken: string }> {
     const changes: RemoteChange[] = [];
     let pageToken = token;
@@ -373,15 +425,18 @@ export class DriveClient {
         pageSize: '1000',
         includeRemoved: 'true',
         restrictToMyDrive: 'true',
-        fields: 'nextPageToken,newStartPageToken,changes(fileId,removed,file(version,trashed))',
+        fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))`,
       });
       const page = await this.#json<{
-        changes: { fileId?: string; removed?: boolean; file?: RemoteChange['file'] }[];
+        changes: { fileId?: string; removed?: boolean; file?: FileResource }[];
         nextPageToken?: string;
         newStartPageToken?: string;
       }>(`${API}/changes?${params}`);
       for (const { fileId, removed, file } of page.changes) {
-        if (fileId) changes.push({ fileId, file: removed ? null : (file ?? null) });
+        const isGone = removed || !file;
+        if (fileId) {
+          changes.push({ fileId, file: isGone ? null : toRemoteFile(file, this.root.mark) });
+        }
       }
       if (!page.nextPageToken) return { changes, nextToken: page.newStartPageToken ?? pageToken };
       pageToken = page.nextPageToken;

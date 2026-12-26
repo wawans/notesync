@@ -15,7 +15,8 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
-    "test:e2e": "vite build && playwright test"
+    "test:e2e": "vite build && playwright test --project chromium",
+    "test:drive": "vite build && node tests/drive.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",
@@ -76,5 +77,10 @@
     "vitest": "^5.1.2",
     "workbox-build": "^7.4.1",
     "workbox-window": "^7.4.1"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^15.0.12"
+    }
   }
 }

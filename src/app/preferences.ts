@@ -11,6 +11,8 @@ export interface Preferences {
   /** Sidebar and note list. Hiding them leaves only the note. */
   showPanels: boolean;
   closedFolders: readonly string[];
+  /** When to warn again about notes that are only in this browser. Zero if that never happened. */
+  remindAt: number;
 }
 
 /** Also read by public/theme.js, which runs before anything else. */
@@ -22,6 +24,7 @@ const DEFAULTS: Preferences = {
   sort: 'updated',
   showPanels: true,
   closedFolders: [],
+  remindAt: 0,
 };
 
 const ALLOWED = {
@@ -44,6 +47,7 @@ export function readPreferences(stored: string | null): Preferences {
     if (Array.isArray(found.closedFolders)) {
       preferences.closedFolders = found.closedFolders.filter((id) => typeof id === 'string');
     }
+    if (typeof found.remindAt === 'number') preferences.remindAt = found.remindAt;
   } catch {
     // Broken settings are not worth an error message.
   }

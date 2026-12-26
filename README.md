@@ -16,13 +16,14 @@ Markdown notes in the browser, with a visual editor, a plain Markdown editor and
 
 ## Start it
 
-With Docker:
+With Docker, on a PC, a server or a Raspberry Pi with a 64-bit system. All it takes is the file [docker-compose.yml](docker-compose.yml) in a folder of its own:
 
 ```sh
+curl -O https://raw.githubusercontent.com/wawans/notesync/main/docker-compose.yml
 docker compose up -d
 ```
 
-Or with Node.js 22.18 or newer:
+Or with the files of this repository and Node.js 22.18 or newer:
 
 ```sh
 npm ci
@@ -32,7 +33,7 @@ npm start
 
 Then open <http://localhost:8080>. You can write right away. Until Google Drive is connected, the notes exist only in this browser.
 
-To update, replace the files and run `docker compose up -d --build`. Open windows notice the new version and offer to reload.
+To update, run `docker compose pull` and `docker compose up -d`. Open windows notice the new version and offer to reload. If you have changed the code, `docker compose up -d --build` starts your own version instead.
 
 ## Connect Google Drive
 
@@ -59,7 +60,13 @@ This works only for the Google account you do it with.
 
 ### Then
 
-1. Copy `.env.example` to `.env` and fill in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+1. Create a file named `.env` next to `docker-compose.yml`, with these two lines:
+
+   ```sh
+   GOOGLE_CLIENT_ID=the client ID
+   GOOGLE_CLIENT_SECRET=the client secret
+   ```
+
 2. Run `docker compose up -d` or `npm start` again.
 3. In NoteSync, open **Settings** and click **Connect Google Drive**. If Google shows a checkbox for access to Drive, tick it. Repeat this step on your other devices.
 
@@ -90,7 +97,8 @@ NoteSync creates a folder called "NoteSync" in your Drive. Folders and notes loo
 
 - NoteSync may only see files that it has created itself. Files that you add to the folder in Drive stay invisible to it. Import them in the settings instead.
 - Some desktop editors replace a file when they save it. For NoteSync that is a deleted note and a file it can't see.
-- Safari deletes the data of websites that were not opened for 7 days. Connect Google Drive, or add NoteSync to the Home Screen, where this does not apply.
+- Google Docs can open and edit the notes in your Drive. For one changed word, Docs writes the whole file in a layout of its own: it joins lines, adds backslashes and puts `&nbsp;` lines around code blocks. NoteSync takes over what was changed there and leaves the rest as you wrote it. The file itself gets its layout back with the next change in NoteSync.
+- Safari deletes the data of websites that were not opened for 7 days. Connect Google Drive, or add NoteSync to the Home Screen, where this does not apply. As long as notes exist only in the browser, NoteSync points it out and offers a backup.
 - Notes can show pictures from the web, but NoteSync does not store picture files.
 - The server keeps no data. The connection to Google is an encrypted cookie in each browser. "Disconnect" ends it for that browser. To withdraw the permission for all of them, open the [connections of your Google account](https://myaccount.google.com/connections).
 
@@ -112,11 +120,16 @@ All of them are optional. They are read from `.env` or from the environment.
 npm run dev        # http://localhost:5180, reads .env as well
 npm test           # unit tests
 npm run test:e2e   # browser tests, needs "npx playwright install chromium" once
+npm run test:drive # the sync with a real Google Drive, see below
 npm run typecheck
 npm run lint       # npm run lint:fix also repairs and formats
 ```
 
-To connect Google Drive during development, add `http://localhost:5180/api/auth/callback` to the redirect URIs. The tests don't need Google: `tests/support/fake-drive.ts` stands in for it.
+To connect Google Drive during development, add `http://localhost:5180/api/auth/callback` to the redirect URIs.
+
+Most tests don't need Google: `tests/support/fake-drive.ts` stands in for it, and is as slow and as odd as the real Drive in the places that matter. `npm run test:drive` proves that by running the same tests with a real one. It asks for access the first time and takes about two minutes. The tests stay in a folder of their own, "NoteSync check", and remove it at the end. Run it after changes in `src/sync/`.
+
+GitHub runs everything else for every pull request, in Chromium, Firefox and WebKit. What ends up on `main` is published as a container image.
 
 | Folder                        | Content                                                                           |
 | ----------------------------- | --------------------------------------------------------------------------------- |

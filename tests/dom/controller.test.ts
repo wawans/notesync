@@ -247,7 +247,7 @@ describe('another Google account', () => {
     library.createNote({ title: 'a', content: 'one' });
     await start();
     drive.account = { permissionId: 'account-2', emailAddress: 'grace@example.com' };
-    for (const file of [...drive.files.values()]) drive.remove(file.id);
+    drive.remove('NoteSync');
     controller.stop();
     controller = new SyncController({
       library,
@@ -367,7 +367,7 @@ describe('a second window', () => {
     });
   });
 
-  it.each(['/changes/startPageToken', '/files'])(
+  it.each(['/changes', '/files'])(
     'checks again when the session changes during a sync, at %s',
     async (moment) => {
       const first = await openWindow();

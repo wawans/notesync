@@ -1,11 +1,12 @@
 # docker compose up -d                    NoteSync on http://localhost:8080
 # docker compose --profile https up -d    the same, and https on the domain in PUBLIC_URL
+# docker compose up -d --build            built from the files here, not downloaded
 #
-# Settings are read from a file named .env, see .env.example.
+# Settings are read from a file named .env next to this one, see the README.
 services:
   notesync:
+    image: ghcr.io/wawans/notesync
     build: .
-    image: notesync
     restart: unless-stopped
     ports:
       - "${PORT:-8080}:8080"
