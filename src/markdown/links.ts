@@ -121,30 +121,25 @@ const DEFINITION = new RegExp(`^[ >]*\\[(?!\\^)[^[\\]\\n]+\\]:[ \\t]*${ADDRESS}`
 const HTML =
   /<(?:img|a|audio|video|source)\s(?:[^<>]*?\s)?(?:src|href)=(?:"([^"<>\n]*)"|'([^'<>\n]*)')/gi;
 
-/** Finds every link that leads to another note or file. Those to a place in the same note are none. */
-export function findLinks(content: string): FoundLink[] {
-  if (!HAS_LINKS.test(content)) return [];
+/** Where an address stands in a text, as it is written there. */
+export interface FoundAddress {
+  from: number;
+  to: number;
+  style: Exclude<FoundLink['style'], 'wiki'>;
+}
+
+/** The text with spaces instead of code, and where it starts below the properties at the top. */
+function linksArea(content: string): { text: string; start: number } {
   const { body } = splitFrontMatter(content);
   const start = content.length - body.length;
-  // The properties at the top can have links of the first kind.
-  const text = content.slice(0, start) + withoutCode(body);
-  const links: FoundLink[] = [];
-  for (const match of text.matchAll(WIKI_LINKS)) {
-    const link = readWikiLink(match);
-    if (!link?.path) continue;
-    const { pathFrom: from, path } = link;
-    const to = from + path.length;
-    links.push({ from, to, style: 'wiki', path: content.slice(from, to) });
-  }
-  const add = (end: number, length: number, style: FoundLink['style']) => {
-    const written = content.slice(end - length, end);
-    const { path } = splitAddress(written);
-    if (!path || !isLocal(written)) return;
-    const plain =
-      style === 'html' ? path.replaceAll('&amp;', '&') : path.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-    const from = end - length;
-    links.push({ from, to: from + path.length, style, path: decodeAddress(plain) });
-  };
+  return { text: content.slice(0, start) + withoutCode(body), start };
+}
+
+/** Finds the addresses of all links and pictures, those on the web included. */
+export function findAddresses(content: string, { text, start } = linksArea(content)) {
+  const found: FoundAddress[] = [];
+  const add = (end: number, length: number, style: FoundAddress['style']) =>
+    found.push({ from: end - length, to: end, style });
   for (const pattern of [INLINE, DEFINITION]) {
     pattern.lastIndex = start;
     for (const { index, 0: all, 1: inside, 2: bare = '' } of text.matchAll(pattern)) {
@@ -156,6 +151,34 @@ export function findLinks(content: string): FoundLink[] {
   HTML.lastIndex = start;
   for (const { index, 0: all, 1: double, 2: single = '' } of text.matchAll(HTML)) {
     add(index + all.length - 1, (double ?? single).length, 'html');
+  }
+  return found.sort((a, b) => a.from - b.from);
+}
+
+/** What an address in Markdown means, without backslashes and percent signs. */
+export const readAddress = (written: string): string =>
+  decodeAddress(written.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
+
+/** Finds every link that leads to another note or file. Those to a place in the same note are none. */
+export function findLinks(content: string): FoundLink[] {
+  if (!HAS_LINKS.test(content)) return [];
+  const area = linksArea(content);
+  const links: FoundLink[] = [];
+  // The properties at the top can have links of the first kind.
+  for (const match of area.text.matchAll(WIKI_LINKS)) {
+    const link = readWikiLink(match);
+    if (!link?.path) continue;
+    const { pathFrom: from, path } = link;
+    const to = from + path.length;
+    links.push({ from, to, style: 'wiki', path: content.slice(from, to) });
+  }
+  for (const { from, to, style } of findAddresses(content, area)) {
+    const written = content.slice(from, to);
+    const { path } = splitAddress(written);
+    if (!path || !isLocal(written)) continue;
+    const plain =
+      style === 'html' ? decodeAddress(path.replaceAll('&amp;', '&')) : readAddress(path);
+    links.push({ from, to: from + path.length, style, path: plain });
   }
   return links.sort((a, b) => a.from - b.from);
 }

@@ -7,6 +7,11 @@ import footnote from 'markdown-it-footnote';
 const md = new MarkdownIt({ html: true, linkify: true }).use(footnote);
 // Docs makes a link of everything that looks like one, and shows the address as it is.
 md.linkify.set({ fuzzyLink: true });
+// The parser finds no link behind a character with a backslash in front of it, and Docs puts one in
+// front of all of these. So there must not be one without the backslash either, as in "[[Plan.md]]".
+const findLinks = md.linkify.match.bind(md.linkify);
+md.linkify.match = (text) =>
+  findLinks(text)?.filter(({ index }) => !/[[\]|#!~=+*_<>`\\]/.test(text[index - 1] ?? '')) ?? null;
 md.normalizeLinkText = (address) => address;
 // Footnotes stay where they were written.
 md.core.ruler.disable('footnote_tail');
@@ -88,8 +93,10 @@ function meaningOf(tokens: readonly Token[], env: Notes): string {
         return LINE_BREAK;
       case 'code_inline':
         return marked(`\`${token.content}\``);
-      case 'image':
-        return marked(`![${token.content}](${token.attrGet('src')})`);
+      case 'image': {
+        const shown = md.renderer.renderInlineAsText(token.children ?? [], md.options, env);
+        return marked(`![${shown}](${token.attrGet('src')})`);
+      }
       case 'html_inline':
         return marked(`⟨${token.content}⟩`);
       case 'footnote_ref': {

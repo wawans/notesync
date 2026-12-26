@@ -1,3 +1,4 @@
+import { mendAddresses } from './addresses.ts';
 import {
   type Block,
   gapBefore,
@@ -306,7 +307,7 @@ function isFromElsewhere(now: Text, was: Text): boolean {
 /** `before` is the note as it was, `after` the same note after an edit in Google Docs. */
 export function keepLayout(before: string, after: string): string {
   const was = read(before);
-  const written = read(mendBlocks(after, was));
+  const written = read(mendBlocks(mendAddresses(after, before), was));
   if (isFromElsewhere(written, was)) return after;
   const now = renameFootnotes(written, was);
 
