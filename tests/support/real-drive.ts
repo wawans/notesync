@@ -196,6 +196,16 @@ export class RealDrive {
     this.#expect((await response.json()) as { id: string; version: string });
   }
 
+  /** What was in a file from the first version on. */
+  async versions(id: string): Promise<string[]> {
+    const path = `${API}/files/${id}/revisions`;
+    const { revisions } = await ask<{ revisions: { id: string }[] }>(path);
+    const texts = revisions.map(async (version) =>
+      (await send(`${path}/${version.id}?alt=media`)).text(),
+    );
+    return Promise.all(texts);
+  }
+
   /** Deletes earlier versions, as Drive does by itself after 30 days. */
   async forgetEarlier(file: string): Promise<void> {
     const path = `${API}/files/${await this.#pick(file)}/revisions`;

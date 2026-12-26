@@ -191,6 +191,11 @@ export class FakeDrive {
     this.#write(this.#pick(file), { content, modifiedTime: this.#now() });
   }
 
+  /** What was in a file from the first version on. */
+  versions(id: string): string[] {
+    return this.#pick(id).revisions.map(({ content }) => textOf(content));
+  }
+
   /** What Drive does with earlier versions after 30 days. */
   forgetEarlier(file: string): void {
     const { revisions } = this.#pick(file);

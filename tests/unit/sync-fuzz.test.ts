@@ -3,7 +3,7 @@ import type { Id } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
 import { md5 } from '../../src/sync/md5.ts';
 import { Device } from '../support/device.ts';
-import { FakeDrive, type Fault, textOf } from '../support/fake-drive.ts';
+import { FakeDrive, type Fault } from '../support/fake-drive.ts';
 import { RealDrive } from '../support/real-drive.ts';
 import { isReal } from '../support/sync-test.ts';
 
@@ -48,11 +48,8 @@ function edit(random: Random, content: string, word: string): string {
 }
 
 /** What was in a file before someone replaced it in Drive. That is no loss, but what they wanted. */
-function replacedIn(drive: FakeDrive | RealDrive, id: string): string[] {
-  if (drive instanceof RealDrive) return [];
-  const { mimeType, revisions } = drive.files.get(id) ?? {};
-  return mimeType === 'image/png' ? (revisions ?? []).map(({ content }) => textOf(content)) : [];
-}
+const replacedIn = async (drive: FakeDrive | RealDrive, file: { id: string; name: string }) =>
+  file.name.endsWith('.png') ? drive.versions(file.id) : [];
 
 /** What Google Docs leaves of the layout: every paragraph is one line. */
 const asDocs = (text: string): string =>
@@ -230,9 +227,9 @@ async function run(seed: number): Promise<void> {
   const data = devices.flatMap((device) =>
     device.library.getSnapshot().files.map((file) => device.read(file)),
   );
-  const replaced = files.flatMap((file) => replacedIn(drive, file.id));
+  const replaced = await Promise.all(files.map((file) => replacedIn(drive, file)));
   const written = new Set(
-    [...files.map((file) => file.text), ...trash, ...(await Promise.all(data)), ...replaced]
+    [...files.map((file) => file.text), ...trash, ...(await Promise.all(data)), ...replaced.flat()]
       .map((text) => text ?? '')
       .flatMap((text) => text.split(/[\s.]+/)),
   );
