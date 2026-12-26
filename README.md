@@ -6,7 +6,11 @@ Markdown notes in the browser, with a visual editor, a plain Markdown editor and
 
 - **Four views of a note.** _Visual_ formats the text while you write and shows the Markdown marks only around the cursor. _Markdown_ shows the plain text, _Split_ adds a live preview, _Preview_ is for reading.
 - **Organized** with folders, `#tags`, pinned notes, search in all notes, and a trash with a way back.
+- **Linked.** Type `[[` to link to another note. The links stay right when you rename or move something.
+- **Pictures and other files** can be pasted into a note or dropped on it.
+- **Earlier versions** of every note, to compare and to bring back.
 - **Synced** with Google Drive. Works offline, and merges what you changed on two devices.
+- **Open.** Takes in a whole Obsidian vault, opens Markdown that is in your Drive already, and gives everything back as ordinary files.
 - **Installable** on computers and phones, as an app of its own (PWA).
 - **Self-hosted** with one small container. It has no database, and your notes never pass through it.
 
@@ -46,13 +50,13 @@ Google has to know your copy of NoteSync, so you create an "OAuth client" for it
 
 1. Open [Personal mode](https://console.cloud.google.com/auth/overview/personal) in the Google Cloud console. Choose **Web application** and enter the redirect URI.
 2. Accept the terms and click **Continue**. Copy the client ID and the client secret, which is shown only this once.
-3. Enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in the same project.
+3. Enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) in the same project. The second one is only there to [open files that are in Drive already](#files-that-are-in-drive-already).
 
 This works only for the Google account you do it with.
 
 ### If several people use it
 
-1. [Create a project](https://console.cloud.google.com/projectcreate) and enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in it.
+1. [Create a project](https://console.cloud.google.com/projectcreate) and enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) in it.
 2. Open the [Google Auth Platform](https://console.cloud.google.com/auth/overview), click **Get started** and choose **External**.
 3. Under **Audience**, click **Publish app**. As long as the status is "Testing", Google ends every connection after 7 days.
 4. Under **Data Access**, click **Add or remove scopes** and add `https://www.googleapis.com/auth/drive.file`. It is not a sensitive scope, so Google does not have to verify your app.
@@ -86,20 +90,51 @@ To install it, use the button in the settings or the menu of the browser: "Insta
 
 ## How the sync works
 
-NoteSync creates a folder called "NoteSync" in your Drive. Folders and notes look the same there as in the app, and the title of a note is its file name.
+NoteSync creates a folder called "NoteSync" in your Drive. Folders, notes and files look the same there as in the app, and the title of a note is its file name.
 
 - **When:** a few seconds after you stop typing, when you come back to the app, and every 30 seconds while it is visible. Ctrl+S or ⌘S syncs at once.
+- **Pictures and other files** follow after the notes. Your other devices download them in the background, so that they are there without a connection. Files of more than 20 MB are downloaded when you open them, and so is everything on a mobile connection, if the browser can tell.
 - **The same note changed on two devices:** changes in different places are merged. If both changed the same lines, both versions are kept, one of them as "Title (conflict 2026-12-25 14.30)".
 - **Deleted notes** go to the trash, in NoteSync and in Drive, and are removed for good after 30 days. If another device has changed a note in the meantime, it comes back.
 - **Changes made in Drive** arrive in NoteSync too: edited, renamed, moved and deleted files.
 
+## Pictures, files and links
+
+- Paste a picture into a note, drop files on it, or choose **Picture or file…** behind the `+` of the toolbar. New files go to a folder called "Attachments", with up to 250 MB each. You can move and rename them like notes.
+- NoteSync understands ordinary Markdown links, such as `[Plan](../Work/Plan.md)`, and those of Obsidian, such as `[[Plan]]`, `[[Plan#Next week|next week]]` and `![[photo.jpg]]`.
+- When you rename or move a note, a file or a folder in NoteSync, the links to it are corrected in all notes. That does not happen if you do it in Drive or with another program.
+- The end of each note lists the notes that link to it.
+
+## Earlier versions
+
+**Earlier versions…** in the menu of a note shows what it said before and what is different now. You can restore it, or copy it into a new note.
+
+- Your device keeps up to 50 versions of each note. The older they are, the further they are apart.
+- Google Drive forgets most versions after 30 days. NoteSync has it keep up to 200 of each note for good, and shows you those of other people and programs as well. If there are more, NoteSync deletes one that has others close to it.
+
+## Import and export
+
+- **Import a folder…** in the settings brings in a folder with everything in it, such as an Obsidian vault: notes, pictures, subfolders and the links between them. You can also drop it on the window. A zip archive of the folder works too, and is the way to do it on a phone.
+- What is there already is not imported again. Hidden files, such as the settings of Obsidian, are left out.
+- **Export everything** saves all notes and files as a zip archive, in the same folders. What is in the trash stays there.
+
+## Files that are in Drive already
+
+**Open files from Drive…** in the settings shows Google's own list of your files. NoteSync gets access to the ones you choose there, and to no others.
+
+- **Markdown, text and other files stay where they are** in Drive, and your changes are saved there. The view "Elsewhere in Drive" lists them.
+- You can pin them and put them into folders of NoteSync. This has no effect on their place in Drive, and neither has the trash of NoteSync. If you remove such a file from NoteSync, it is still in Drive.
+- Links from these files to other notes only work in NoteSync, because other programs can't know which folder you have put them into. To move a whole collection of notes, import it instead.
+- Files that you are not allowed to change are copied, up to 100 MB each.
+- **Google documents are copied** as Markdown, with their pictures. The document itself does not change, and later changes in it don't reach the copy. Google refuses documents that would give more than 10 MB of Markdown, pictures included.
+- Files that you put into the NoteSync folder by hand are invisible to NoteSync until you choose them this way. Then they are ordinary notes.
+
 ## Good to know
 
-- NoteSync may only see files that it has created itself. Files that you add to the folder in Drive stay invisible to it. Import them in the settings instead.
 - Some desktop editors replace a file when they save it. For NoteSync that is a deleted note and a file it can't see.
 - Google Docs can open and edit the notes in your Drive. For one changed word, Docs writes the whole file in a layout of its own: it joins lines, adds backslashes and puts `&nbsp;` lines around code blocks. NoteSync takes over what was changed there and leaves the rest as you wrote it. The file itself gets its layout back with the next change in NoteSync.
 - Safari deletes the data of websites that were not opened for 7 days. Connect Google Drive, or add NoteSync to the Home Screen, where this does not apply. As long as notes exist only in the browser, NoteSync points it out and offers a backup.
-- Notes can show pictures from the web, but NoteSync does not store picture files.
+- Pictures from the web are shown in notes, but not saved with them. They are gone when the website removes them.
 - The server keeps no data. The connection to Google is an encrypted cookie in each browser. "Disconnect" ends it for that browser. To withdraw the permission for all of them, open the [connections of your Google account](https://myaccount.google.com/connections).
 
 ## Settings
@@ -134,8 +169,8 @@ GitHub runs everything else for every pull request, in Chromium, Firefox and Web
 | Folder                        | Content                                                                           |
 | ----------------------------- | --------------------------------------------------------------------------------- |
 | `server/`                     | Signs in with Google and serves the built app. Has no other task.                 |
-| `src/library/`                | Notes and folders in IndexedDB, shared between tabs.                              |
+| `src/library/`                | Notes, files and earlier versions in IndexedDB, shared between tabs.              |
 | `src/sync/`                   | The Drive API, merging, and when to sync.                                         |
 | `src/editor/`                 | The editor, built on CodeMirror. The visual view only changes how the text looks. |
-| `src/markdown/`               | Preview, tags and code highlighting. HTML in notes is sanitized here.             |
+| `src/markdown/`               | Preview, links, tags and code highlighting. HTML in notes is sanitized here.      |
 | `src/app/`, `src/components/` | The interface, built with React.                                                  |
