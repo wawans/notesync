@@ -569,6 +569,29 @@ describe('other people and other folders', () => {
     expect(await drive.read(file.id)).toBe('shared');
   });
 
+  // Nobody can create a file for someone else, so this was tried by hand with the real one.
+  test.skipIf(isReal)(
+    'a file that belongs to someone else is on all devices',
+    async ({ drive, laptop, phone }) => {
+      const { file } = await addProject(drive);
+      (drive as FakeDrive).foreign.add(file.id);
+      const work = laptop.library.createFolder('Work');
+      await laptop.pick([file.id], work.id);
+      await phone.sync();
+      expect(phone.outline()).toEqual(['Work/', 'Work/README = # Read me\n']);
+
+      phone.library.setContent(phone.note('README').id, 'from the phone');
+      await phone.sync();
+      await laptop.sync({ full: true });
+      expect(laptop.outline()).toEqual(['Work/', 'Work/README = from the phone']);
+      // Files that were never picked are none of our business, even if Drive lists them.
+      const other = await drive.add({ name: 'Other.md', content: 'x' });
+      (drive as FakeDrive).foreign.add(other.id);
+      await phone.sync({ full: true });
+      expect(phone.outline()).toEqual(laptop.outline());
+    },
+  );
+
   test('does not need the NoteSync folder', async ({ drive, laptop, phone }) => {
     const { file } = await addProject(drive);
     const work = laptop.library.createFolder('Work');

@@ -5,7 +5,7 @@ NoteSync works. Four phases turn it into a product that strangers can rely on. E
 | Phase                            | Goal                                                         | State                                           |
 | -------------------------------- | ------------------------------------------------------------ | ----------------------------------------------- |
 | [1. Trustworthy](#1-trustworthy) | Two devices sync for a week without losing anything          | Built. The week with two devices is still open. |
-| [2. Complete](#2-complete)       | An Obsidian collection with images comes in and out unharmed | Goal reached. One test by hand is still open.   |
+| [2. Complete](#2-complete)       | An Obsidian collection with images comes in and out unharmed | Done                                            |
 | [3. Product](#3-product)         | A stranger can sign up, connect Drive and pay without help   | Not started                                     |
 | [4. Launch](#4-launch)           | Nobody loses a note in the beta                              | Not started                                     |
 
@@ -29,7 +29,7 @@ People can move in with the notes they have, and take them out again. Built in [
 - [x] Earlier versions of a note, to compare and to bring back
 - [x] Import and export of whole folders, such as an Obsidian vault. The public help vault of Obsidian, 2,206 files (157 MB), came out identical to the byte.
 - [x] Opening files that are in Google Drive already
-- [ ] Someone picks files from Google's own list. Automatic tests can't get past that page.
+- [x] Someone has picked files from Google's own list, which automatic tests can't do.
 
 ## 3. Product
 

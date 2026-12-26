@@ -94,6 +94,8 @@ class Elsewhere {
       const parent = this.#folders[at] ?? '';
       const file = await drive.add({ name, mimeType, parent, content });
       this.places.set(file.id, { folder: `E${at}`, isTrashed: false });
+      const isShared = random.chance(0.3);
+      if (isShared && drive instanceof FakeDrive) drive.foreign.add(file.id);
       return;
     }
     const file = (await drive.entries()).find((each) => each.id === id);
