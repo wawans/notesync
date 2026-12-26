@@ -18,6 +18,8 @@ Markdown notes in the browser, with a visual editor, a plain Markdown editor and
 | ----------------------------------------------------------------- | ---------------------------------------------------------- |
 | ![Markdown on the left, the preview on the right](docs/split.png) | ![The list of notes and a note on a phone](docs/phone.png) |
 
+What is finished and what comes next is in the [roadmap](ROADMAP.md).
+
 ## Start it
 
 With Docker, on a PC, a server or a Raspberry Pi with a 64-bit system. All it takes is the file [docker-compose.yml](docker-compose.yml) in a folder of its own:
