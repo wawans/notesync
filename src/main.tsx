@@ -1,12 +1,14 @@
 import './styles/app.css';
 import { registerSW } from 'virtual:pwa-register';
 import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { toast } from 'sonner';
 import { App } from './App.tsx';
 import { createNote, purgeOldTrash } from './app/actions.ts';
+import { isDemo } from './app/demo.ts';
 import { watchInstallPrompt } from './app/install.ts';
 import { pickFiles, receivePicked, showOpened } from './app/outside.ts';
+import { askForPlan, awaitPlan, followPlan } from './app/plan.ts';
 import { followKeyboard, loadFonts } from './app/platform.ts';
 import { applyTheme } from './app/preferences.ts';
 import { provideServices } from './app/services.ts';
@@ -14,7 +16,7 @@ import { addWelcomeNote } from './app/welcome.ts';
 import { CrashGuard, StartError } from './components/Trouble.tsx';
 import { Library } from './library/library.ts';
 import { SyncController } from './sync/controller.ts';
-import { placeBeforeSignIn } from './sync/session.ts';
+import { placeBeforeLeaving } from './sync/session.ts';
 
 /** What can go wrong while someone is at Google. The server says so when they come back. */
 const DRIVE_ERRORS = new Map([
@@ -54,17 +56,20 @@ interface StartRequest {
   result: string;
   /** The files they have picked in their Drive. */
   fileIds: string[];
+  /** Says "bought" if someone comes back from paying. */
+  plan: string;
 }
 
-/** Reads "/?new" and "/?drive=picked#files=<id>,<id>", and takes them out of the address. */
+/** Reads "/app?new", "/app?drive=picked#files=<id>,<id>" and the like, and tidies up the address. */
 function readRequest(): StartRequest {
   const { pathname, search, hash } = window.location;
   const request = new URLSearchParams(search);
   const result = request.get('drive') ?? '';
+  const plan = request.get('plan') ?? '';
   const files = result === 'picked' && new URLSearchParams(hash.slice(1)).get('files');
-  const place = result ? placeBeforeSignIn() : hash;
+  const place = result || plan ? placeBeforeLeaving() : hash;
   if (search) window.history.replaceState(null, '', pathname + place);
-  return { isNew: request.has('new'), result, fileIds: files ? files.split(',') : [] };
+  return { isNew: request.has('new'), result, fileIds: files ? files.split(',') : [], plan };
 }
 
 function reportConflicts(titles: string[]): void {
@@ -104,23 +109,30 @@ function offerUpdates(): void {
   });
 }
 
-async function start(): Promise<void> {
-  applyTheme();
-  followKeyboard();
+const app = (
+  <StrictMode>
+    <CrashGuard>
+      <App />
+    </CrashGuard>
+  </StrictMode>
+);
+
+/** Example notes instead of someone's own, and nothing that lasts longer than the page. */
+async function startDemo(root: Root): Promise<void> {
+  const library = await Library.open('notesync-demo');
+  const { fillDemo } = await import('./demo/notes.ts');
+  const first = await fillDemo(library);
+  provideServices({
+    library,
+    sync: new SyncController({ library, onConflicts: () => {}, isDemo: true }),
+  });
+  window.history.replaceState(null, '', `#/note/${first}`);
+  root.render(app);
+}
+
+async function startApp(root: Root): Promise<void> {
   watchInstallPrompt();
-  const container = document.getElementById('root');
-  if (!container) throw new Error('index.html has no element for the app');
-  const root = createRoot(container);
-
-  let library: Library;
-  try {
-    library = await Library.open('notesync', window.localStorage);
-  } catch (error) {
-    console.error('Could not open the database', error);
-    root.render(<StartError />);
-    return;
-  }
-
+  const library = await Library.open('notesync', window.localStorage);
   const sync = new SyncController({ library, onConflicts: reportConflicts, onOpened: showOpened });
   provideServices({ library, sync });
   purgeOldTrash();
@@ -131,24 +143,37 @@ async function start(): Promise<void> {
   window.addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => document.hidden && save());
 
-  const { isNew, result, fileIds } = readRequest();
+  const { isNew, result, fileIds, plan } = readRequest();
   if (isNew) createNote({ type: 'all' });
   else if (welcome && !window.location.hash && window.innerWidth >= 640) {
     window.history.replaceState(null, '', `#/note/${welcome.id}`);
   }
 
-  root.render(
-    <StrictMode>
-      <CrashGuard>
-        <App />
-      </CrashGuard>
-    </StrictMode>,
-  );
+  root.render(app);
   void sync.start(fileIds.length > 0 ? receivePicked(fileIds) : null);
+  followPlan();
   offerUpdates();
-  loadFonts();
   // The toaster has to be on the page first.
-  setTimeout(() => reportResult(result));
+  setTimeout(() => {
+    reportResult(result);
+    if (plan === 'bought') void awaitPlan();
+    else if (plan) askForPlan().catch(() => {});
+  });
+}
+
+async function start(): Promise<void> {
+  applyTheme();
+  followKeyboard();
+  const container = document.getElementById('root');
+  if (!container) throw new Error('index.html has no element for the app');
+  const root = createRoot(container);
+  try {
+    await (isDemo ? startDemo(root) : startApp(root));
+    loadFonts();
+  } catch (error) {
+    console.error('Could not open the database', error);
+    root.render(<StartError />);
+  }
 }
 
 void start();

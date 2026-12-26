@@ -12,7 +12,11 @@ import {
 import { createApp } from '../../server/app.ts';
 import { loadConfig } from '../../server/config.ts';
 import { DRIVE_SCOPE } from '../../server/google.ts';
+import type { Offers } from '../../server/offers.ts';
+import { Polar } from '../../server/polar.ts';
+import { Shop } from '../../server/shop.ts';
 import { FakeDrive } from '../support/fake-drive.ts';
+import { FakePolar } from '../support/fake-polar.ts';
 
 export { expect };
 
@@ -30,8 +34,9 @@ class FakeGoogle {
   /** Browsers without a connection. Playwright would answer their requests all the same. */
   readonly offline = new Set<BrowserContext>();
 
-  /** Stands in for oauth2.googleapis.com, which only the server talks to. */
-  readonly tokens = async (_input: unknown, init?: RequestInit): Promise<Response> => {
+  /** Stands in for the parts of Google that the server talks to. */
+  readonly forServer = async (input: string, init?: RequestInit): Promise<Response> => {
+    if (!input.startsWith('https://oauth2.googleapis.com/')) return this.drive.fetch(input, init);
     const form = new URLSearchParams(String(init?.body));
     if (form.get('grant_type') === 'refresh_token' && !this.isGrantValid) {
       return Response.json({ error: 'invalid_grant' }, { status: 400 });
@@ -98,10 +103,29 @@ class FakeGoogle {
   }
 }
 
+/** The pages of Polar where people pay, and where they find their invoices. */
+async function attachPolar(context: BrowserContext, polar: FakePolar): Promise<void> {
+  await context.route('https://sandbox.polar.sh/**', async (route) => {
+    const url = new URL(route.request().url());
+    const [, kind, id = '', isPaid] = url.pathname.split('/');
+    const show = (body: string) => route.fulfill({ contentType: 'text/html', body });
+    if (kind === 'portal') return show(`<a href="${url.searchParams.get('to')}">Back</a>`);
+    if (isPaid) {
+      const next = polar.pay(url.href.replace('/paid', ''));
+      return show(`<meta http-equiv="refresh" content="0; url=${next}">`);
+    }
+    const back = polar.checkouts.get(id)?.return_url;
+    return show(
+      `<h1>Checkout, ${url.searchParams.get('theme')}</h1><a href="/checkout/${id}/paid">Pay</a> <a href="${back}">Back</a>`,
+    );
+  });
+}
+
 /** One browser window with the app in it. */
 export class Device {
   readonly page: Page;
   readonly context: BrowserContext;
+  /** The address of the app. */
   readonly url: string;
   readonly #google: FakeGoogle | undefined;
 
@@ -286,7 +310,7 @@ export async function startServer(
   const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
   await new Promise((resolve) => server.once('listening', resolve));
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     stop: () => {
       server.close();
       if ('closeAllConnections' in server) server.closeAllConnections();
@@ -295,7 +319,12 @@ export async function startServer(
 }
 
 interface Fixtures {
+  /** The settings of the server. */
+  env: Record<string, string>;
+  /** What is for sale. Needs a server that has something to sell. */
+  offers: Offers | null;
   google: FakeGoogle;
+  polar: FakePolar;
   /** The built app. */
   clientDir: string;
   server: { url: string; stop: () => void };
@@ -305,26 +334,43 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
+  env: [{ GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' }, { option: true }],
+  offers: [null, { option: true }],
+
   // biome-ignore lint/correctness/noEmptyPattern: Playwright insists on a pattern here
   google: async ({}, use) => use(new FakeGoogle()),
+
+  polar: async ({ offers }, use) => {
+    const polar = new FakePolar();
+    const fetcher = polar.fetch as typeof fetch;
+    const shop = new Shop({
+      polar: new Polar({ token: polar.token, isSandbox: true, fetcher }),
+      isTest: true,
+      log: () => {},
+    });
+    if (offers) await shop.change(offers);
+    await use(polar);
+  },
 
   // biome-ignore lint/correctness/noEmptyPattern: the same
   clientDir: async ({}, use) => use(path.resolve(import.meta.dirname, '../../dist')),
 
-  server: async ({ google, clientDir }, use) => {
-    const client = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret' };
-    const server = await startServer(clientDir, client, google.tokens as typeof fetch);
+  server: async ({ google, polar, clientDir, env }, use) => {
+    const fetcher = (input: string, init?: RequestInit) =>
+      input.includes('.polar.sh/') ? polar.fetch(input, init) : google.forServer(input, init);
+    const server = await startServer(clientDir, env, fetcher as typeof fetch);
     await use(server);
     server.stop();
   },
 
-  newDevice: async ({ browser, google, server }, use) => {
+  newDevice: async ({ browser, google, polar, server }, use) => {
     const contexts: BrowserContext[] = [];
     await use(async (options) => {
       const context = await browser.newContext(options);
       contexts.push(context);
       await google.attach(context);
-      return new Device(await context.newPage(), server.url, google);
+      await attachPolar(context, polar);
+      return new Device(await context.newPage(), `${server.url}/app`, google);
     });
     for (const context of contexts) await context.close();
   },

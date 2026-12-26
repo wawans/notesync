@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isDemo } from './demo.ts';
 
 export type ViewMode = 'visual' | 'markdown' | 'split' | 'preview';
 export type Theme = 'system' | 'light' | 'dark';
@@ -56,7 +57,9 @@ export function readPreferences(stored: string | null): Preferences {
 
 function load(): Preferences {
   try {
-    return readPreferences(window.localStorage.getItem(KEY));
+    const stored = readPreferences(window.localStorage.getItem(KEY));
+    // The demo looks the same to everyone, apart from the colors of the page around it.
+    return isDemo ? { ...DEFAULTS, theme: stored.theme } : stored;
   } catch {
     return DEFAULTS;
   }
@@ -75,7 +78,7 @@ function emit(next: Preferences): void {
 
 // Other tabs follow, except for what is about the note they show.
 window.addEventListener('storage', (event) => {
-  if (event.key !== KEY) return;
+  if (event.key !== KEY || isDemo) return;
   const { mode, showPanels } = current;
   emit({ ...readPreferences(event.newValue), mode, showPanels });
 });
@@ -86,6 +89,7 @@ export const getEditingMode = (): ViewMode => editingMode;
 
 export function setPreferences(patch: Partial<Preferences>): void {
   emit({ ...current, ...patch });
+  if (isDemo) return;
   try {
     window.localStorage.setItem(KEY, JSON.stringify(current));
   } catch {

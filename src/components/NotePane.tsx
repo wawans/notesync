@@ -192,6 +192,7 @@ function SaveState({ note }: { note: Note }) {
   const { phase } = useSync();
   if (saveError) return <SaveError />;
   const isConnected = phase === 'idle' || phase === 'syncing';
+  if (phase === 'demo') return <span>Nothing is kept in the demo</span>;
   if (isConnected && !isItemDirty(note)) return <span>Saved in Google Drive</span>;
   return <span>Saved on this device{isConnected && ', Drive is next'}</span>;
 }

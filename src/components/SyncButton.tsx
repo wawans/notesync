@@ -10,6 +10,8 @@ import { cx } from './ui.tsx';
 export function describeSync(status: SyncStatus): { text: string; needsAction: boolean } {
   const { phase, progress, lastSyncedAt, issues } = status;
   switch (phase) {
+    case 'demo':
+      return { text: 'Demo, nothing is kept', needsAction: false };
     case 'starting':
       return { text: 'Checking Google Drive…', needsAction: false };
     case 'unavailable':

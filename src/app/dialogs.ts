@@ -13,6 +13,9 @@ export interface Confirmation {
 export type DialogState =
   | { type: 'settings' }
   | { type: 'shortcuts' }
+  | { type: 'plans' }
+  /** For the admin only. */
+  | { type: 'prices' }
   | { type: 'move-item'; id: Id }
   | { type: 'move-folder'; id: Id }
   | { type: 'rename-file'; id: Id }

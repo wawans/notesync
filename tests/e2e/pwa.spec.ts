@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test } from './fixtures.ts';
 
 test.describe('installed or not', () => {
-  test.use({ serviceWorkers: 'allow', contextOptions: { serviceWorkers: 'allow' } });
+  test.use({ contextOptions: { serviceWorkers: 'allow' } });
 
   test('starts and works without a connection', async ({ app, server }) => {
     await app.write('Offline', '```python\nprint("hi")\n```');
@@ -21,14 +21,18 @@ test.describe('installed or not', () => {
     await app.page.goto(`${app.url}?new`);
     await expect(app.title).toBeFocused();
     await expect(app.title).toHaveValue('');
+
+    // Older versions of NoteSync were installed with this address.
+    await app.page.goto(server.url);
+    await expect(app.list.filter({ hasText: 'Offline' })).toBeVisible();
   });
 
-  test('never answers for the server', async ({ app }) => {
+  test('never answers for the server', async ({ app, server }) => {
     await app.page.evaluate(() => navigator.serviceWorker.ready);
     await app.page.reload();
     const session = await app.page.evaluate(async () => (await fetch('/api/auth/session')).json());
     expect(session).toMatchObject({ configured: true, connected: false });
-    const response = await app.page.goto(`${app.url}api/unknown`);
+    const response = await app.page.goto(`${server.url}/api/unknown`);
     expect(response?.status()).toBe(404);
   });
 });
@@ -71,7 +75,7 @@ test.describe('a new version on the server', () => {
 test('describes itself so that browsers can install it', async ({ app }) => {
   const href = await app.page.locator('link[rel=manifest]').getAttribute('href');
   const manifest = await (await app.page.request.get(new URL(href ?? '', app.url).href)).json();
-  expect(manifest).toMatchObject({ name: 'NoteSync', display: 'standalone', start_url: '/' });
+  expect(manifest).toMatchObject({ name: 'NoteSync', display: 'standalone', start_url: '/app' });
   for (const { src, sizes, type } of manifest.icons) {
     const response = await app.page.request.get(new URL(src, app.url).href);
     expect(response.headers()['content-type']).toBe(type);

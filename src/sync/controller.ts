@@ -44,6 +44,8 @@ const DOWNLOAD_LOCK = 'notesync:downloads';
 const LONGEST_WAIT_FOR_LOCK = 10_000;
 
 export type SyncPhase =
+  /** For the demo, which has nothing to sync. */
+  | 'demo'
   | 'starting'
   /** The server has no Google credentials. */
   | 'unavailable'
@@ -68,10 +70,14 @@ export interface SyncStatus {
   message: string | null;
   issues: readonly SyncIssue[];
   redirectUri: string;
+  /** The server has a privacy policy and terms, because it is there for the public. */
+  hasSite: boolean;
 }
 
 /** Signed in, and no question is open. */
 export const RUNNING_PHASES: readonly SyncPhase[] = ['idle', 'syncing', 'offline', 'error'];
+/** Nothing leaves this device. */
+export const LOCAL_PHASES: readonly SyncPhase[] = ['demo', 'unavailable', 'disconnected'];
 /** Only the server can say when one of these is over. */
 const SESSION_PHASES: readonly SyncPhase[] = ['unavailable', 'disconnected', 'signed-out'];
 
@@ -86,6 +92,8 @@ export interface ControllerOptions {
   tokens?: TokenSource;
   fetcher?: typeof fetch;
   getSession?: () => Promise<Session>;
+  /** Never started, it does not sync anything. */
+  isDemo?: boolean;
 }
 
 /** Decides when to sync, and turns what happens into a status the interface can show. */
@@ -112,6 +120,7 @@ export class SyncController {
     message: null,
     issues: [],
     redirectUri: '',
+    hasSite: false,
   };
   #isLinked = false;
   /** The account that the notes here belong to, and the token that was found to be for it. */
@@ -149,6 +158,7 @@ export class SyncController {
       },
     });
     this.#downloads = new Downloads(library, this.#drive);
+    if (options.isDemo) this.#set({ phase: 'demo' });
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -239,8 +249,7 @@ export class SyncController {
 
   /** What Drive remembers about a note. Rejects when Drive can't be asked right now. */
   async revisions({ synced }: Note): Promise<Revision[]> {
-    const { phase } = this.#status;
-    if (!synced || phase === 'unavailable' || phase === 'disconnected') return [];
+    if (!synced || LOCAL_PHASES.includes(this.#status.phase)) return [];
     return this.#ask(() => this.#drive.revisions(synced.fileId));
   }
 
@@ -306,7 +315,7 @@ export class SyncController {
       this.#arm(this.#offlineDelay());
       return;
     }
-    this.#set({ redirectUri: session.redirectUri });
+    this.#set({ redirectUri: session.redirectUri, hasSite: session.hasSite ?? false });
     if (!session.configured) this.#set({ phase: 'unavailable' });
     else if (!session.connected) {
       this.#set({ phase: this.#isLinked ? 'signed-out' : 'disconnected' });

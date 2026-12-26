@@ -5,6 +5,7 @@ import { isMostlyGone, type Version } from '@/library/versions.ts';
 import type { Revision } from '@/sync/drive.ts';
 import { md5 } from '@/sync/md5.ts';
 import { formatFullDate } from './notes.ts';
+import { mayAddNote } from './plan.ts';
 import { currentRoute, navigate } from './route.ts';
 import { getServices } from './services.ts';
 
@@ -88,7 +89,7 @@ export function restoreVersion(id: Id, at: number, content: string): void {
 export function copyVersion(id: Id, at: number, content: string): void {
   const { library } = getServices();
   const note = library.notes.get(id);
-  if (!note) return;
+  if (!note || !mayAddNote()) return;
   const title = stampedTitle(note.title, 'version', at);
   const copy = library.createNote({ title, content, folderId: note.folderId });
   navigate({ view: currentRoute().view, itemId: copy.id });
