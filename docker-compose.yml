@@ -23,6 +23,7 @@ services:
       POLAR_TOKEN: ${POLAR_TOKEN:-}
       POLAR_SANDBOX: ${POLAR_SANDBOX:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ANNOUNCEMENT: ${ANNOUNCEMENT:-}
     # It has nothing to store: notes are in the browser and in Google Drive.
     read_only: true
     cap_drop: [ALL]

@@ -91,6 +91,20 @@ describe('a copy for the public', () => {
     expect(textOf(await (await free.request('/')).text())).toContain('NoteSync is free of charge');
   });
 
+  test('shows what everyone should know, on every page and in the app', async () => {
+    const text = 'New terms & prices from 1 March: https://example.com/new?a=1&b=<2>. Questions?';
+    const app = open({ ...OPERATOR, ANNOUNCEMENT: ` ${text} ` });
+    for (const url of ['/', '/privacy', '/terms']) {
+      const page = await (await app.request(url)).text();
+      const aside = page.match(/<aside[^>]*aria-label="Announcement">(.*?)<\/aside>/s)?.[1] ?? '';
+      expect(aside).toContain('href="https://example.com/new?a=1&amp;b=&lt;2&gt;"');
+      expect(textOf(aside).replaceAll('&lt;', '<').replaceAll('&gt;', '>').trim()).toBe(text);
+      expect(await (await open(OPERATOR).request(url)).text()).not.toContain('<aside');
+    }
+    const session = await (await app.request('/api/auth/session')).json();
+    expect(session).toMatchObject({ announcement: text });
+  });
+
   test('has a page for wrong addresses, but only for people', async () => {
     const app = open(OPERATOR);
     const accept = { Accept: 'text/html,*/*;q=0.8' };

@@ -1,4 +1,4 @@
-import { devices } from '@playwright/test';
+import { devices, type Page } from '@playwright/test';
 import { SHOP_ENV } from '../support/shop.ts';
 import { expect, test } from './fixtures.ts';
 
@@ -63,6 +63,43 @@ test('has a demo in the homepage that keeps nothing', async ({ page, server }) =
   await expect(demo.getByRole('textbox', { name: 'Title' })).toHaveValue('Hut to hut');
   await expect(demo.locator('[data-item]')).toHaveCount(8);
   await expect(text).not.toContainText('Bring a torch.');
+});
+
+test.describe('with something that everyone should know', () => {
+  test.use({
+    env: { ...SHOP_ENV, ANNOUNCEMENT: 'New terms from 1 March on: https://example.com/new.' },
+  });
+
+  test('says so until it was read', async ({ app, server }) => {
+    const other = await app.context.newPage();
+    await other.goto(app.url);
+    const textIn = (page: Page) => page.getByText('New terms from 1 March on');
+    await expect(textIn(other)).toBeVisible();
+    await expect(textIn(app.page)).toBeVisible();
+    const link = app.page.getByRole('link', { name: 'https://example.com/new', exact: true });
+    await expect(link).toHaveAttribute('href', 'https://example.com/new');
+
+    await app.page.getByRole('button', { name: 'OK' }).click();
+    await expect(textIn(app.page)).toHaveCount(0);
+    await expect(textIn(other)).toHaveCount(0);
+    await app.page.reload();
+    await expect(app.status).toHaveText('Connect Google Drive');
+    await expect(textIn(app.page)).toHaveCount(0);
+
+    // The next announcement is a new one.
+    await app.page.route('**/api/auth/session', async (route) => {
+      const response = await route.fetch();
+      const json = { ...(await response.json()), announcement: 'We are moving' };
+      await route.fulfill({ response, json });
+    });
+    await app.page.reload();
+    await expect(app.page.getByText('We are moving')).toBeVisible();
+
+    await other.goto(server.url);
+    await expect(other.getByRole('complementary', { name: 'Announcement' })).toContainText(
+      'New terms from 1 March on: https://example.com/new.',
+    );
+  });
 });
 
 test('has no dead links', async ({ page, server }) => {

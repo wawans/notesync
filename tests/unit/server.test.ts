@@ -98,6 +98,7 @@ describe('signing in', () => {
       connected: true,
       redirectUri: `${ORIGIN}/api/auth/callback`,
       hasSite: false,
+      announcement: null,
     });
   });
 
@@ -280,6 +281,7 @@ describe('without Google credentials', () => {
       connected: false,
       redirectUri: 'https://notes.home.arpa/api/auth/callback',
       hasSite: false,
+      announcement: null,
     });
   });
 

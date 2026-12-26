@@ -151,7 +151,7 @@ All of them are optional. They are read from `.env` or from the environment.
 | `HOST`                                     | Without Docker: set it to `127.0.0.1` to keep other machines out.                                    |
 | `SESSION_SECRET`                           | Encrypts the cookie. Derived from the client secret by default. Changing it signs out every browser. |
 
-A copy that is open to the public has [a few more](docs/hosting.md): `OPERATOR_NAME`, `OPERATOR_EMAIL`, `OPERATOR_ADDRESS`, `POLAR_TOKEN`, `POLAR_SANDBOX` and `ADMIN_EMAIL`. Without them there is no homepage, no limit and no payment.
+A copy that is open to the public has [a few more](docs/hosting.md): `OPERATOR_NAME`, `OPERATOR_EMAIL`, `OPERATOR_ADDRESS`, `POLAR_TOKEN`, `POLAR_SANDBOX`, `ADMIN_EMAIL` and `ANNOUNCEMENT`. Without them there is no homepage, no limit and no payment.
 
 ## Development
 

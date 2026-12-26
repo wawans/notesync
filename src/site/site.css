@@ -212,6 +212,16 @@ li {
   text-decoration: none;
 }
 
+.announcement {
+  border-block: 1px solid var(--line);
+  background: linear-gradient(var(--wash), var(--wash)) var(--paper);
+
+  p {
+    max-width: 52rem;
+    overflow-wrap: anywhere;
+  }
+}
+
 .foot {
   align-items: start;
   border-top: 1px solid var(--line);

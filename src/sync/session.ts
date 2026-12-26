@@ -10,6 +10,8 @@ export interface Session {
   redirectUri: string;
   /** There are public pages with a privacy policy and terms. */
   hasSite?: boolean;
+  /** What whoever runs the server wants everyone to know. */
+  announcement?: string | null;
 }
 
 async function call(url: string, init?: RequestInit): Promise<Response> {

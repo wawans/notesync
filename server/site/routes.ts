@@ -9,6 +9,7 @@ import { terms } from './terms.ts';
 
 export interface SiteOptions {
   operator: Operator;
+  announcement: string | null;
   /** Missing if nothing can ever be for sale here. Resolves to null if nothing is right now. */
   offers: (() => Promise<Offers | null>) | null;
   /** Returns site.html, the frame around all pages. */
@@ -23,14 +24,15 @@ interface Site {
 }
 
 /** The public pages. Private copies of NoteSync don't have them. */
-export function createSite({ operator, offers, readFrame, originOf }: SiteOptions): Site {
+export function createSite(options: SiteOptions): Site {
+  const { operator, announcement, offers, readFrame, originOf } = options;
   const routes = new Hono();
 
   const show = async (c: Context, page: Page, status: 200 | 404 = 200) => {
     const [frame, head, body] = await Promise.all([
       readFrame(c.req.path),
       headOf(page, originOf(c)),
-      bodyOf(page, operator),
+      bodyOf(page, operator, announcement),
     ]);
     return c.html(
       frame.replace('<!--head-->', () => String(head)).replace('<!--body-->', () => String(body)),

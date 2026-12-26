@@ -1,5 +1,6 @@
 import { html, raw } from 'hono/html';
 import { repository } from '../about.ts';
+import { splitAtLinks } from '../announcement.ts';
 import type { Operator } from '../config.ts';
 
 export type Html = ReturnType<typeof html>;
@@ -19,6 +20,17 @@ export const logo = raw(
 
 export const mailLink = (email: string): Html => html`<a href="mailto:${email}">${email}</a>`;
 
+const announce = (text: string): Html => html`
+    <aside class="announcement" aria-label="Announcement">
+      <div class="bar">
+        <p>
+          ${splitAtLinks(text).map((part, index) =>
+            index % 2 === 0 ? part : html`<a href="${part}">${part}</a>`,
+          )}
+        </p>
+      </div>
+    </aside>`;
+
 /** What goes into the head of site.html. */
 export const headOf = ({ path, title, description }: Page, origin: string): Html => html`
     <title>${title}</title>
@@ -36,7 +48,11 @@ export const headOf = ({ path, title, description }: Page, origin: string): Html
     }`;
 
 /** What goes into the body of site.html. */
-export const bodyOf = ({ path, body }: Page, operator: Operator): Html => html`
+export const bodyOf = (
+  { path, body }: Page,
+  operator: Operator,
+  announcement: string | null,
+): Html => html`
     <a class="skip" href="#main">Skip to the text</a>
     <header class="bar">
       <a class="brand" href="/"${path === '/' && raw(' aria-current="page"')}>${logo}NoteSync</a>
@@ -46,6 +62,7 @@ export const bodyOf = ({ path, body }: Page, operator: Operator): Html => html`
         <a class="button" href="/app">Open NoteSync</a>
       </nav>
     </header>
+    ${announcement && announce(announcement)}
     <main id="main">${body}</main>
     <footer class="foot">
       <p>

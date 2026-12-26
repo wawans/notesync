@@ -120,6 +120,40 @@ describe('before there is a connection', () => {
   });
 });
 
+describe('news from the server', () => {
+  const DAY = 24 * 60 * 60 * SECOND;
+
+  it('arrive once a day in a window that stays open', async () => {
+    const answer = vi.fn(async () => CONNECTED);
+    session = answer;
+    await start();
+    expect(controller.getSnapshot().announcement).toBeNull();
+    await pass(60 * SECOND);
+    show('visible');
+    await settle();
+    expect(answer).toHaveBeenCalledTimes(1);
+    answer.mockResolvedValue({ ...CONNECTED, announcement: 'We are moving' });
+    vi.setSystemTime(Date.now() + DAY);
+    await pass(60 * SECOND);
+    expect(controller.getSnapshot()).toMatchObject({
+      announcement: 'We are moving',
+      phase: 'idle',
+    });
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('are nothing that the sync has to wait for', async () => {
+    await start();
+    session = async () => Promise.reject(new Error('out of reach'));
+    vi.setSystemTime(Date.now() + DAY);
+    drive.requests.length = 0;
+    show('visible');
+    await settle();
+    expect(phase()).toBe('idle');
+    expect(drive.requests).not.toEqual([]);
+  });
+});
+
 describe('when to sync', () => {
   it('waits for a pause in typing', async () => {
     await start();

@@ -14,6 +14,8 @@ export interface Preferences {
   closedFolders: readonly string[];
   /** When to warn again about notes that are only in this browser. Zero if that never happened. */
   remindAt: number;
+  /** The last thing that whoever runs this copy had to say, once it was read. */
+  closedAnnouncement: string;
 }
 
 /** Also read by public/theme.js, which runs before anything else. */
@@ -26,6 +28,7 @@ const DEFAULTS: Preferences = {
   showPanels: true,
   closedFolders: [],
   remindAt: 0,
+  closedAnnouncement: '',
 };
 
 const ALLOWED = {
@@ -49,6 +52,9 @@ export function readPreferences(stored: string | null): Preferences {
       preferences.closedFolders = found.closedFolders.filter((id) => typeof id === 'string');
     }
     if (typeof found.remindAt === 'number') preferences.remindAt = found.remindAt;
+    if (typeof found.closedAnnouncement === 'string') {
+      preferences.closedAnnouncement = found.closedAnnouncement;
+    }
   } catch {
     // Broken settings are not worth an error message.
   }

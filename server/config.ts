@@ -10,6 +10,8 @@ export interface ServerConfig {
   operator: Operator | null;
   /** Null if nothing is for sale. Then everything is free and has no limit. */
   sales: Sales | null;
+  /** What everyone who uses this copy should know, such as new terms. */
+  announcement: string | null;
 }
 
 /** Shown on the public pages, so that people know who they are dealing with. */
@@ -138,5 +140,6 @@ export function loadConfig(env: Env): ServerConfig {
     sessionSecret: read(env, 'SESSION_SECRET'),
     operator,
     sales,
+    announcement: read(env, 'ANNOUNCEMENT'),
   };
 }

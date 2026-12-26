@@ -37,6 +37,8 @@ const POLL = 30_000;
 /** Without a connection the first retry comes soon, because most gaps are short. */
 const FIRST_OFFLINE_RETRY = 4_000;
 const LONGEST_RETRY = 5 * 60_000;
+/** Installed apps stay open for weeks. After this time, the server may have something new to say. */
+const ASK_SERVER_EVERY = 24 * 60 * 60_000;
 /** Held by the window that syncs. */
 const LOCK = 'notesync:sync';
 /** Held by the window that downloads files in the background. */
@@ -72,6 +74,8 @@ export interface SyncStatus {
   redirectUri: string;
   /** The server has a privacy policy and terms, because it is there for the public. */
   hasSite: boolean;
+  /** What whoever runs the server wants everyone to know. */
+  announcement: string | null;
 }
 
 /** Signed in, and no question is open. */
@@ -121,6 +125,7 @@ export class SyncController {
     issues: [],
     redirectUri: '',
     hasSite: false,
+    announcement: null,
   };
   #isLinked = false;
   /** The account that the notes here belong to, and the token that was found to be for it. */
@@ -132,6 +137,8 @@ export class SyncController {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #firstEditAt = 0;
   #lastRunAt = 0;
+  /** When the server has told what it knows. */
+  #toldAt = 0;
   #failures = 0;
 
   constructor(options: ControllerOptions) {
@@ -311,11 +318,18 @@ export class SyncController {
     } catch {
       // Out of reach, the server has nothing new to say to someone who doesn't sync.
       if (SESSION_PHASES.includes(this.#status.phase)) return;
+      // The sync only needs it for a new token, once an hour.
+      if (this.#toldAt) return this.#run();
       this.#set({ phase: 'offline' });
       this.#arm(this.#offlineDelay());
       return;
     }
-    this.#set({ redirectUri: session.redirectUri, hasSite: session.hasSite ?? false });
+    this.#toldAt = Date.now();
+    this.#set({
+      redirectUri: session.redirectUri,
+      hasSite: session.hasSite ?? false,
+      announcement: session.announcement ?? null,
+    });
     if (!session.configured) this.#set({ phase: 'unavailable' });
     else if (!session.connected) {
       this.#set({ phase: this.#isLinked ? 'signed-out' : 'disconnected' });
@@ -327,12 +341,17 @@ export class SyncController {
    * signed in with another window, set up the server, or restored the folder in Drive.
    */
   async #resume(): Promise<void> {
-    const { phase, redirectUri } = this.#status;
+    const { phase } = this.#status;
     if (phase === 'starting') return;
     // People switch between windows all the time. No need to ask Drive every time they do.
     if (phase === 'idle' && Date.now() - this.#lastRunAt < 3_000) return;
-    // Without a redirect URI we never got to talk to the server.
-    await (redirectUri && !SESSION_PHASES.includes(phase) ? this.#run() : this.#begin());
+    await (SESSION_PHASES.includes(phase) ? this.#begin() : this.#continue());
+  }
+
+  /** Syncs, but asks the server first if it has said nothing yet, or not for a long time. */
+  #continue(): Promise<void> {
+    const isInformed = Date.now() - this.#toldAt < ASK_SERVER_EVERY;
+    return isInformed ? this.#run() : this.#begin();
   }
 
   #onLibraryChange(): void {
@@ -348,9 +367,7 @@ export class SyncController {
     this.#timer = setTimeout(
       () => {
         // Hidden pages catch up when they become visible again.
-        if (document.visibilityState === 'visible') {
-          void (this.#status.redirectUri ? this.#run() : this.#begin());
-        }
+        if (document.visibilityState === 'visible') void this.#continue();
       },
       Math.max(0, delay),
     );

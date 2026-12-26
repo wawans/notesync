@@ -90,7 +90,7 @@ export function createApp({
   log = (message) => console.error(message),
 }: AppOptions): Hono {
   const app = new Hono();
-  const { google, operator, sales } = config;
+  const { google, operator, sales, announcement } = config;
   const sealer = google ? new Sealer(config.sessionSecret ?? google.clientSecret) : null;
   const shop =
     sales &&
@@ -161,6 +161,7 @@ export function createApp({
       connected: readRefreshToken(c) !== null,
       redirectUri: redirectUri(c),
       hasSite: operator !== null,
+      announcement,
     }),
   );
 
@@ -298,7 +299,13 @@ export function createApp({
         const known = await shop.offers();
         return isForSale(known) ? known : null;
       });
-    const site = createSite({ operator, offers, readFrame, originOf: publicOrigin });
+    const site = createSite({
+      operator,
+      announcement,
+      offers,
+      readFrame,
+      originOf: publicOrigin,
+    });
     app.route('/', site.routes);
     app.notFound(site.notFound);
   } else {

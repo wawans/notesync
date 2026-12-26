@@ -38,7 +38,7 @@ The privacy policy and the terms describe what this program really does, but no 
 
 - You keep no list of visits. So leave the access log of your proxy switched off. Caddy, which comes with NoteSync, has none by default.
 - You answer when people ask what you know about them, or want it deleted.
-- You announce changes that matter 30 days before, and the end of the service three months before.
+- You announce changes that matter 30 days before, and the end of the service three months before. [Step 6](#6-keep-it-running) says how.
 - With paid plans: people get their money back within 14 days, without a reason. If you stop offering NoteSync, they also get it back for the rest of the year they have paid for.
 
 The texts are in `server/site/privacy.ts` and `server/site/terms.ts`. If you change something, change the date in there as well.
@@ -92,5 +92,12 @@ Without this step, everything is free and without a limit. With it, people can h
 - To update, run `docker compose pull` and `docker compose --profile https up -d`.
 - `https://notes.example.com/healthz` answers "ok" as long as NoteSync is running. A service that watches websites can ask for it.
 - `docker compose logs notesync` says what went wrong, without anything about the notes.
+- To tell everyone something, such as new terms, add a line like this to `.env`, in quotes, and run `docker compose --profile https up -d`. It appears at the top of the homepage and the other public pages, and in the app until people close it. Windows that are open already show it within a day.
+
+  ```sh
+  ANNOUNCEMENT="From 1 March on, new terms apply: https://notes.example.com/terms"
+  ```
+
+- If you want to stop, announce it three months before. On the same day, take both prices out of the shop and cancel all subscriptions in Polar, so that nobody pays for another year.
 - Google limits what all users of a project do in a minute. The free limit is enough for about 5,000 windows that are open at the same moment. The [dashboard](https://console.cloud.google.com/apis/api/drive.googleapis.com/quotas) of your project shows how close you are.
 - If you change the code, the [licence](../LICENSE) demands that everyone who uses your copy can get your version. Publish it, and put its address into `repository` in `package.json`. The links to the source code lead there.
