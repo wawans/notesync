@@ -1,5 +1,5 @@
 import { type DBSchema, type IDBPDatabase, openDB } from 'idb';
-import type { Folder, Id, Note, SyncedText } from './types.ts';
+import type { Attachment, Folder, Id, Note, SyncedText } from './types.ts';
 
 /** `seq` counts writes to a record, so a tab can tell that another tab wrote in between. */
 export interface StoredRow<T> {
@@ -11,19 +11,31 @@ export interface StoredRow<T> {
 export interface Schema extends DBSchema {
   notes: { key: Id; value: StoredRow<Note> };
   folders: { key: Id; value: StoredRow<Folder> };
+  files: { key: Id; value: StoredRow<Attachment>; indexes: { md5: string } };
+  /**
+   * The data of files under its MD5. Kept apart from everything else, because it is large and
+   * hardly ever needed. A picture that is in several places is stored once.
+   */
+  data: { key: string; value: ArrayBuffer };
   texts: { key: Id; value: SyncedText };
   meta: { key: string; value: unknown };
 }
 
-type Database = IDBPDatabase<Schema>;
+export type Database = IDBPDatabase<Schema>;
 
 function openDatabase(name: string): Promise<Database> {
-  return openDB<Schema>(name, 1, {
-    upgrade(db) {
-      db.createObjectStore('notes', { keyPath: 'id' });
-      db.createObjectStore('folders', { keyPath: 'id' });
-      db.createObjectStore('texts', { keyPath: 'id' });
-      db.createObjectStore('meta');
+  return openDB<Schema>(name, 2, {
+    upgrade(db, oldVersion) {
+      if (oldVersion < 1) {
+        db.createObjectStore('notes', { keyPath: 'id' });
+        db.createObjectStore('folders', { keyPath: 'id' });
+        db.createObjectStore('texts', { keyPath: 'id' });
+        db.createObjectStore('meta');
+      }
+      if (oldVersion < 2) {
+        db.createObjectStore('files', { keyPath: 'id' }).createIndex('md5', 'row.md5');
+        db.createObjectStore('data');
+      }
     },
     blocking(_current, _blocked, event) {
       // A newer version of the app is upgrading the database in another tab.

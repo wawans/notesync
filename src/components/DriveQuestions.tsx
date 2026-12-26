@@ -2,7 +2,7 @@ import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 import { confirm } from '@/app/dialogs.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
-import { isNoteDirty } from '@/library/types.ts';
+import { isItemDirty } from '@/library/types.ts';
 import { type Button, Question } from './ui.tsx';
 
 function useBusy(): [boolean, (work: () => Promise<void>) => void] {
@@ -39,7 +39,7 @@ export function AccountQuestion() {
   const { notes } = useLibrary();
   const { email, previousEmail } = useSync();
   const [isBusy, run] = useBusy();
-  const unsynced = notes.filter(isNoteDirty).length;
+  const unsynced = notes.filter(isItemDirty).length;
 
   const replace = async () => {
     if (unsynced > 0) {

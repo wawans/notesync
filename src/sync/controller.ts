@@ -1,4 +1,6 @@
 import type { Library } from '../library/library.ts';
+import type { Attachment } from '../library/types.ts';
+import { Downloads } from './downloads.ts';
 import {
   type Account,
   DriveClient,
@@ -27,6 +29,8 @@ const FIRST_OFFLINE_RETRY = 4_000;
 const LONGEST_RETRY = 5 * 60_000;
 /** Held by the window that syncs. */
 const LOCK = 'notesync:sync';
+/** Held by the window that downloads files in the background. */
+const DOWNLOAD_LOCK = 'notesync:downloads';
 const LONGEST_WAIT_FOR_LOCK = 10_000;
 
 export type SyncPhase =
@@ -77,6 +81,7 @@ export class SyncController {
   readonly #tokens: TokenSource;
   readonly #drive: DriveClient;
   readonly #engine: SyncEngine;
+  readonly #downloads: Downloads;
   readonly #onConflicts: (titles: string[]) => void;
   readonly #getSession: () => Promise<Session>;
   readonly #listeners = new Set<() => void>();
@@ -117,9 +122,10 @@ export class SyncController {
       invalidate: (token) => this.#tokens.invalidate(token),
     };
     const drive = new DriveClient({ tokens: checkedTokens, fetcher });
-    this.#engine = new SyncEngine(library, drive, (progress) => {
-      this.#set({ phase: 'syncing', progress });
+    this.#engine = new SyncEngine(library, drive, {
+      onProgress: (progress) => this.#set({ phase: 'syncing', progress }),
     });
+    this.#downloads = new Downloads(library, drive);
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -187,6 +193,11 @@ export class SyncController {
     await this.#current;
     this.#set({ phase: 'syncing', progress: null });
     await this.#run({ full: true });
+  }
+
+  /** What is in a file. Gets it from Drive if this device does not have it. */
+  loadFile(file: Attachment): Promise<ArrayBuffer> {
+    return this.#downloads.load(file);
   }
 
   /** After the NoteSync folder was deleted in Drive: makes a new one from the notes here. */
@@ -339,9 +350,26 @@ export class SyncController {
       lastSyncedAt: Date.now(),
     });
     if (report.conflicts.length > 0) this.#onConflicts(report.conflicts);
+    void this.#downloadInBackground();
+    if (report.hasMoreFiles) return 0;
     // Notes Drive refuses stay pending. Trying them again every few seconds would not help.
     const isWorthAnotherRun = report.issues.length === 0 && this.#engine.hasPendingChanges();
     return isWorthAnotherRun ? AFTER_EDIT : POLL;
+  }
+
+  /** One window is enough. The others hear about it when a file has arrived. */
+  async #downloadInBackground(): Promise<void> {
+    const work = () => this.#downloads.fill(() => this.#isRunning);
+    try {
+      if (!navigator.locks) await work();
+      else {
+        await navigator.locks.request(DOWNLOAD_LOCK, { ifAvailable: true }, async (lock) => {
+          if (lock) await work();
+        });
+      }
+    } catch {
+      // The next sync finds out what is wrong, and starts this again after that.
+    }
   }
 
   /**
@@ -363,7 +391,7 @@ export class SyncController {
     const account = await this.#drive.account();
     const state = await this.#engine.readState();
     const belongsToOther = state !== null && state.accountId !== account.id;
-    if (belongsToOther && this.#hasLinkedNotes()) {
+    if (belongsToOther && this.#hasLinkedItems()) {
       this.#newAccount = account;
       this.#checked = null;
       this.#set({
@@ -387,9 +415,8 @@ export class SyncController {
     return true;
   }
 
-  #hasLinkedNotes(): boolean {
-    for (const note of this.#library.notes.values()) if (note.synced) return true;
-    return false;
+  #hasLinkedItems(): boolean {
+    return this.#library.items().some(({ synced }) => synced !== null);
   }
 
   #link(account: Account): Promise<void> {

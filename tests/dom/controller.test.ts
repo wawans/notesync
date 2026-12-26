@@ -163,6 +163,99 @@ describe('when to sync', () => {
   });
 });
 
+describe('files', () => {
+  const data = (size: number) => new Uint8Array(size).fill(7).buffer;
+  const add = (size: number, title = 'Map.png') => {
+    const parent = drive.find('NoteSync').id;
+    return drive.add({ name: title, mimeType: 'image/png', content: new Uint8Array(size), parent });
+  };
+  const file = (title = 'Map.png') => {
+    const found = library.getSnapshot().files.find((each) => each.title === title);
+    if (!found) throw new Error(`There is no ${title}`);
+    return found;
+  };
+  /** How often something was downloaded that is not the folder. */
+  const downloads = () =>
+    drive.requests.filter(({ method, path }) => {
+      const id = /\/files\/(\w+)$/.exec(path)?.[1];
+      return method === 'GET' && id && drive.files.get(id)?.mimeType === 'image/png';
+    }).length;
+
+  it('are downloaded in the background', async () => {
+    await start();
+    add(10);
+    await controller.syncNow();
+    await settle();
+    expect(library.hasData(file())).toBe(true);
+    expect((await library.readData(file()))?.byteLength).toBe(10);
+    drive.requests.length = 0;
+    await pass(60 * SECOND);
+    expect(downloads()).toBe(0);
+  });
+
+  it('are only downloaded when needed if they are very large', async () => {
+    await start();
+    add(21 * 2 ** 20, 'Film.mp4');
+    add(10);
+    await controller.syncNow();
+    await settle();
+    expect(library.hasData(file())).toBe(true);
+    expect(library.hasData(file('Film.mp4'))).toBe(false);
+    const film = controller.loadFile(file('Film.mp4'));
+    await pass(SECOND);
+    expect((await film).byteLength).toBe(21 * 2 ** 20);
+    expect(library.hasData(file('Film.mp4'))).toBe(true);
+  });
+
+  it('are only downloaded once, even if they are in several places at the same time', async () => {
+    await start();
+    add(10);
+    add(10, 'Copy.png');
+    drive.requests.length = 0;
+    await controller.syncNow();
+    await Promise.all([1, 2, 3].map(() => controller.loadFile(file('Copy.png'))));
+    await settle();
+    expect(downloads()).toBe(1);
+    expect(library.hasData(file())).toBe(true);
+  });
+
+  it('that Drive refuses to hand out don’t keep the others waiting', async () => {
+    await start();
+    const { id } = add(10, 'Virus.png');
+    add(12);
+    drive.fault = ({ path }) => (path.endsWith(id) ? 403 : null);
+    await controller.syncNow();
+    await settle();
+    expect(phase()).toBe('idle');
+    expect(library.hasData(file())).toBe(true);
+    expect(library.hasData(file('Virus.png'))).toBe(false);
+    drive.requests.length = 0;
+    await pass(60 * SECOND);
+    expect(downloads()).toBe(0);
+    await expect(controller.loadFile(file('Virus.png'))).rejects.toThrow('Enable it');
+  });
+
+  it('go up one batch after the other, without a break', async () => {
+    await start();
+    // The time is up after the first few.
+    drive.onRequest = ({ path }) => {
+      if (path.startsWith('/upload/')) vi.setSystemTime(Date.now() + 30 * SECOND);
+    };
+    await library.addFiles(
+      Array.from({ length: 10 }, (_, i) => ({
+        title: `P${i}.png`,
+        type: 'image/png',
+        data: data(i + 1),
+      })),
+    );
+    await controller.syncNow();
+    expect(drive.paths().length).toBeLessThan(11);
+    await pass(SECOND);
+    expect(drive.paths()).toHaveLength(11);
+    expect(phase()).toBe('idle');
+  });
+});
+
 describe('when something is wrong', () => {
   it('retries soon without a connection, then less often', async () => {
     await start();

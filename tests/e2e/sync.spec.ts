@@ -92,7 +92,8 @@ test.describe('two people typing in the same note at the same time', () => {
     const texts = google.drive
       .paths()
       .filter((path) => path.includes('Plan'))
-      .map((path) => google.drive.find(path.split('/')[1] ?? '').content?.split('\n')[0]);
+      .map((path) => google.drive.find(path.split('/')[1] ?? ''))
+      .map(({ id }) => google.drive.read(id).split('\n')[0]);
     expect(texts.sort()).toEqual(['Desk first', 'Phone first']);
   });
 });

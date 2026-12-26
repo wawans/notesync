@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { refreshAccessToken } from '../../server/google.ts';
 import type { RootFolder } from '../../src/sync/drive.ts';
-import { type FakeDrive, type Fault, REFUSALS, refusal } from './fake-drive.ts';
+import { type Content, type FakeDrive, type Fault, REFUSALS, refusal } from './fake-drive.ts';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -183,11 +183,14 @@ export class RealDrive {
     return entries;
   }
 
-  async write(file: string, content: string): Promise<void> {
-    const id = await this.#pick(file);
+  async write(file: string, content: Content): Promise<void> {
+    await this.#fill(await this.#pick(file), content);
+  }
+
+  async #fill(id: string, content: Content, type = 'text/markdown; charset=UTF-8') {
     const response = await send(`${UPLOAD_API}/files/${id}?uploadType=media&fields=id,version`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'text/markdown; charset=UTF-8' },
+      headers: typeof content === 'string' ? { 'Content-Type': type } : {},
       body: content,
     });
     this.#expect((await response.json()) as { id: string; version: string });
@@ -223,7 +226,12 @@ export class RealDrive {
     this.#awaited.set(id, null);
   }
 
-  async add(file: { name: string; mimeType?: string; parent?: string }): Promise<{ id: string }> {
+  async add(file: {
+    name: string;
+    mimeType?: string;
+    parent?: string;
+    content?: Content;
+  }): Promise<{ id: string }> {
     const created = await ask<{ id: string; version: string }>(
       `${API}/files?fields=id,version`,
       'POST',
@@ -234,6 +242,7 @@ export class RealDrive {
       },
     );
     this.#expect(created);
+    if (file.content !== undefined) await this.#fill(created.id, file.content, file.mimeType);
     return created;
   }
 
@@ -259,7 +268,8 @@ export class RealDrive {
     }
 
     const response = await send(url, init);
-    if (response.ok && request.method !== 'GET') {
+    // The answer to the announcement of an upload in parts is empty.
+    if (response.ok && request.method !== 'GET' && !response.headers.has('Location')) {
       this.#expect((await response.clone().json()) as { id: string; version: string });
     }
     if (fault === 'lose') throw new TypeError('Failed to fetch');

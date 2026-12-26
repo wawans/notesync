@@ -47,7 +47,7 @@ import { type Sort, setPreferences, usePreferences } from '@/app/preferences.ts'
 import { hrefOf, navigate, type Route, type View } from '@/app/route.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
 import { displayTitle } from '@/library/names.ts';
-import { type Id, isNoteDirty, type Note } from '@/library/types.ts';
+import { type Id, isItemDirty, type Note } from '@/library/types.ts';
 import { OnlyHereCard } from './OnlyHereCard.tsx';
 import { dragProps } from './Sidebar.tsx';
 import {
@@ -413,7 +413,7 @@ export function NoteList({
                   view={view}
                   query={parsed}
                   isActive={note.id === noteId}
-                  isPending={isSyncing && isNoteDirty(note)}
+                  isPending={isSyncing && isItemDirty(note)}
                   path={
                     view.type !== 'folder' && note.folderId ? (paths.get(note.folderId) ?? '') : ''
                   }

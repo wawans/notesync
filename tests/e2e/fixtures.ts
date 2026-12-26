@@ -70,13 +70,15 @@ class FakeGoogle {
         const response = await this.drive.fetch(request.url(), {
           method: request.method(),
           headers: await request.allHeaders(),
-          body: request.postData() ?? undefined,
+          body: new Uint8Array(request.postDataBuffer() ?? []),
         });
         await route.fulfill({
           status: response.status,
           headers: {
+            'content-type': 'text/plain',
+            ...Object.fromEntries(response.headers),
             'access-control-allow-origin': '*',
-            'content-type': response.headers.get('content-type') ?? 'text/plain',
+            'access-control-expose-headers': 'location, range',
           },
           body: Buffer.from(await response.arrayBuffer()),
         });

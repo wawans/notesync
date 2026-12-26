@@ -19,7 +19,7 @@ import { hrefOf, parseRoute, type Route } from '@/app/route.ts';
 import { buildArchive, importNotes, readFiles } from '@/app/transfer.ts';
 import { addWelcomeNote } from '@/app/welcome.ts';
 import { Library } from '@/library/library.ts';
-import type { SyncedNote } from '@/library/types.ts';
+import type { SyncedItem } from '@/library/types.ts';
 
 let library: Library;
 
@@ -84,8 +84,8 @@ describe('the warning about notes that are only in this browser', () => {
     const note = library.notes.get(id);
     if (!note) throw new Error('No such note');
     const { title, folderId, pinned, rev } = note;
-    const synced = { fileId: 'f', trashed: false, title, folderId, pinned, rev } as SyncedNote;
-    library.putNote({ ...note, synced });
+    const synced = { fileId: 'f', trashed: false, title, folderId, pinned, rev } as SyncedItem;
+    library.putItem({ ...note, synced });
   };
 
   it('waits until there is something to lose', async () => {
@@ -96,7 +96,7 @@ describe('the warning about notes that are only in this browser', () => {
     library.setContent(id, content.replace('- [ ]', '- [x]'));
     add('Test', 'abc');
     expect(found()).toBeNull();
-    library.trashNote(add('Gone', LONG).id);
+    library.trash(add('Gone', LONG).id);
     expect(found()).toBeNull();
     library.setContent(id, `${content}\n${LONG}`);
     expect(found()).toEqual({ count: 2, isAll: true });
@@ -140,7 +140,7 @@ describe('lists', () => {
     add('b', '#idea');
     add('c', '#idea/new', { folderId: folder.id, pinned: true });
     add('a', '#ideas');
-    library.trashNote(add('gone', '#idea').id);
+    library.trash(add('gone', '#idea').id);
     expect(titles({ type: 'all' })).toEqual(['c', 'a', 'b']);
     expect(titles({ type: 'pinned' })).toEqual(['c']);
     expect(titles({ type: 'folder', id: folder.id })).toEqual(['c']);
@@ -290,7 +290,7 @@ describe('import and export', () => {
     add('Same', '1', { folderId: folder.id });
     add('same', '2', { folderId: folder.id });
     add('', '3');
-    library.trashNote(add('Trash', '4').id);
+    library.trash(add('Trash', '4').id);
     const { notes } = library.getSnapshot();
     const files = unzipSync(await buildArchive(notes, library.folders));
     expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strFromU8(v)]))).toEqual({
@@ -348,7 +348,7 @@ describe('links between notes', () => {
   });
 
   it('ignores the trash and survives broken addresses', () => {
-    library.trashNote(add('Gone', 'x').id);
+    library.trash(add('Gone', 'x').id);
     add('100% sure', 'y');
     expect(find('Gone.md')).toBeUndefined();
     expect(find('100% sure.md')).toBe('y');

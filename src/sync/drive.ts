@@ -5,8 +5,9 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_TYPE = 'application/vnd.google-apps.folder';
 const MARKDOWN_TYPE = 'text/markdown';
+const MARKDOWN_TEXT = `${MARKDOWN_TYPE}; charset=UTF-8`;
 const FILE_FIELDS =
-  'id,name,mimeType,parents,trashed,explicitlyTrashed,trashedTime,version,md5Checksum,createdTime,modifiedTime,appProperties';
+  'id,name,mimeType,size,parents,trashed,explicitlyTrashed,trashedTime,version,md5Checksum,createdTime,modifiedTime,appProperties';
 
 /** The folder that holds all notes. */
 export interface RootFolder {
@@ -22,6 +23,11 @@ const MARK = 'notesync';
 
 const MAX_RETRIES = 5;
 const MAX_BACKOFF = 32_000;
+/** For an answer. Data gets more time, enough for the slowest connection anyone would sync with. */
+const TIME_LIMIT = 60_000;
+const SLOWEST_BYTES_PER_MS = 16;
+/** Drive wants every part but the last to be a multiple of this. */
+export const PART_UNIT = 2 ** 18;
 /** Keeps the search expression, which travels in the URL, at a sane length. */
 const PARENTS_PER_QUERY = 40;
 
@@ -56,8 +62,11 @@ export interface RemoteFile {
   name: string;
   /** The folder that holds all notes, or one that another device made for the same purpose. */
   isRoot: boolean;
-  isFolder: boolean;
-  isMarkdown: boolean;
+  /** Null for what is no use here, such as documents of Google Docs. */
+  kind: 'folder' | 'note' | 'file' | null;
+  /** MIME type */
+  type: string;
+  size: number;
   parentId: string | null;
   /** Files follow their folder into the trash and back out, but only after some seconds. */
   trashed: boolean;
@@ -102,10 +111,21 @@ export interface FilePatch {
   text?: { content: string; modifiedAt: number };
 }
 
+/** A file that is not a note, on its way to Drive. */
+export interface NewFile {
+  id: string;
+  name: string;
+  parentId: string;
+  type: string;
+  createdAt: number;
+  modifiedAt: number;
+}
+
 interface FileResource {
   id: string;
   name: string;
   mimeType: string;
+  size?: string;
   parents?: string[];
   trashed?: boolean;
   explicitlyTrashed?: boolean;
@@ -117,15 +137,23 @@ interface FileResource {
   appProperties?: Record<string, string>;
 }
 
+function kindOf({ mimeType, name }: FileResource): RemoteFile['kind'] {
+  if (mimeType === FOLDER_TYPE) return 'folder';
+  if (mimeType.startsWith('application/vnd.google-apps.')) return null;
+  if (mimeType === MARKDOWN_TYPE) return 'note';
+  // Not everyone who uploads something knows about Markdown.
+  const isText = mimeType.startsWith('text/') || mimeType === 'application/octet-stream';
+  return isText && /\.(md|markdown)$/i.test(name) ? 'note' : 'file';
+}
+
 function toRemoteFile(file: FileResource, rootMark: string): RemoteFile {
-  const isGoogleType = file.mimeType.startsWith('application/vnd.google-apps.');
   return {
     id: file.id,
     name: file.name,
     isRoot: file.appProperties?.[MARK] === rootMark,
-    isFolder: file.mimeType === FOLDER_TYPE,
-    isMarkdown:
-      !isGoogleType && (file.mimeType === MARKDOWN_TYPE || /\.(md|markdown)$/i.test(file.name)),
+    kind: kindOf(file),
+    type: file.mimeType,
+    size: Number(file.size ?? 0),
     parentId: file.parents?.[0] ?? null,
     trashed: file.trashed ?? false,
     explicitlyTrashed: file.explicitlyTrashed ?? false,
@@ -144,28 +172,50 @@ export function isOlder(version: string, than: string): boolean {
   return BigInt(version) < BigInt(than);
 }
 
+const timeLimit = (size: number): AbortSignal =>
+  AbortSignal.timeout(TIME_LIMIT + Math.ceil(size / SLOWEST_BYTES_PER_MS));
+
 function chunk<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
   return chunks;
 }
 
-function multipart(metadata: object, content: string): RequestInit {
+function multipart(metadata: object, type: string, content: string | ArrayBuffer): RequestInit {
   const boundary = `notesync-${newId()}`;
+  const head = [
+    `--${boundary}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    `Content-Type: ${type}`,
+    '',
+    '',
+  ].join('\r\n');
+  const encoder = new TextEncoder();
+  const parts = [
+    encoder.encode(head),
+    typeof content === 'string' ? encoder.encode(content) : new Uint8Array(content),
+    encoder.encode(`\r\n--${boundary}--\r\n`),
+  ];
+  const body = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let position = 0;
+  for (const part of parts) {
+    body.set(part, position);
+    position += part.length;
+  }
+  return { headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body };
+}
+
+function metadataOf({ id, name, parentId, type, createdAt, modifiedAt }: NewFile) {
   return {
-    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-    body: [
-      `--${boundary}`,
-      'Content-Type: application/json; charset=UTF-8',
-      '',
-      JSON.stringify(metadata),
-      `--${boundary}`,
-      `Content-Type: ${MARKDOWN_TYPE}; charset=UTF-8`,
-      '',
-      content,
-      `--${boundary}--`,
-      '',
-    ].join('\r\n'),
+    id,
+    name,
+    mimeType: type,
+    parents: [parentId],
+    createdTime: new Date(createdAt).toISOString(),
+    modifiedTime: new Date(modifiedAt).toISOString(),
   };
 }
 
@@ -198,14 +248,17 @@ export class DriveClient {
     this.#sleep = sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
+  /** `size` is how much data goes in either direction, if it is a lot. */
   async #request<T>(
     url: string,
     init: RequestInit,
     read: (response: Response) => Promise<T>,
+    size = 0,
   ): Promise<T> {
     let renewedToken = false;
     for (let attempt = 0; ; attempt++) {
       const token = await this.#tokens.get();
+      const signal = timeLimit(size);
       let response: Response;
       let failure: string;
       try {
@@ -213,7 +266,7 @@ export class DriveClient {
           ...init,
           cache: 'no-store',
           headers: { ...init.headers, Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(60_000),
+          signal,
         });
         if (response.ok) return await read(response);
         failure = await response.text();
@@ -229,16 +282,22 @@ export class DriveClient {
       }
       const error = parseError(response.status, failure);
       if (!error.isRetryable || attempt >= MAX_RETRIES) throw error;
-      await this.#sleep(Math.min(MAX_BACKOFF, 1000 * 2 ** attempt + Math.random() * 1000));
+      await this.pause(attempt);
     }
+  }
+
+  /** Before something is tried again. Gets longer each time. */
+  pause(attempt: number): Promise<void> {
+    return this.#sleep(Math.min(MAX_BACKOFF, 1000 * 2 ** attempt + Math.random() * 1000));
   }
 
   #json<T>(url: string, init: RequestInit = {}): Promise<T> {
     return this.#request(url, init, (response) => response.json() as Promise<T>);
   }
 
-  async #file(url: string, init: RequestInit): Promise<RemoteFile> {
-    return toRemoteFile(await this.#json<FileResource>(url, init), this.root.mark);
+  async #file(url: string, init: RequestInit, size = 0): Promise<RemoteFile> {
+    const read = (response: Response) => response.json() as Promise<FileResource>;
+    return toRemoteFile(await this.#request(url, init, read, size), this.root.mark);
   }
 
   async #search(q: string): Promise<RemoteFile[]> {
@@ -307,6 +366,11 @@ export class DriveClient {
     return this.#text(fileId);
   }
 
+  downloadData(fileId: string, size: number): Promise<ArrayBuffer> {
+    const read = (response: Response) => response.arrayBuffer();
+    return this.#request(`${API}/files/${fileId}?alt=media`, {}, read, size);
+  }
+
   /** What was in the file before. Drive forgets that after 30 days, or sooner if a lot happens. */
   async downloadEarlier(fileId: string, checksum: string): Promise<string | null> {
     try {
@@ -346,33 +410,83 @@ export class DriveClient {
     });
   }
 
-  createFile(file: {
-    id: string;
-    name: string;
-    parentId: string;
-    pinned: boolean;
-    content: string;
-    createdAt: number;
-    modifiedAt: number;
-  }): Promise<RemoteFile> {
+  createNote(
+    file: Omit<NewFile, 'type'> & { pinned: boolean; content: string },
+  ): Promise<RemoteFile> {
+    const metadata = {
+      ...metadataOf({ ...file, type: MARKDOWN_TYPE }),
+      appProperties: { pinned: file.pinned ? '1' : undefined, written: md5(file.content) },
+    };
     return this.#file(`${UPLOAD_API}/files?uploadType=multipart&fields=${FILE_FIELDS}`, {
       method: 'POST',
-      ...multipart(
-        {
-          id: file.id,
-          name: file.name,
-          mimeType: MARKDOWN_TYPE,
-          parents: [file.parentId],
-          createdTime: new Date(file.createdAt).toISOString(),
-          modifiedTime: new Date(file.modifiedAt).toISOString(),
-          appProperties: {
-            pinned: file.pinned ? '1' : undefined,
-            written: md5(file.content),
-          },
-        },
-        file.content,
-      ),
+      ...multipart(metadata, MARKDOWN_TEXT, file.content),
     });
+  }
+
+  /** For files of up to 5 MB. */
+  createFile(file: NewFile, data: ArrayBuffer): Promise<RemoteFile> {
+    return this.#file(
+      `${UPLOAD_API}/files?uploadType=multipart&fields=${FILE_FIELDS}`,
+      { method: 'POST', ...multipart(metadataOf(file), file.type, data) },
+      data.byteLength,
+    );
+  }
+
+  /** Announces a file that is sent in parts. Returns the address they go to. It works for a week. */
+  startUpload(file: NewFile, size: number): Promise<string> {
+    const { headers, body } = json(metadataOf(file));
+    return this.#request(
+      `${UPLOAD_API}/files?uploadType=resumable&fields=${FILE_FIELDS}`,
+      {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'X-Upload-Content-Type': file.type,
+          'X-Upload-Content-Length': String(size),
+        },
+        body,
+      },
+      async (response) => {
+        const address = response.headers.get('Location');
+        if (!address) throw new Error('Drive did not say where to send the file');
+        return address;
+      },
+    );
+  }
+
+  /**
+   * Sends the part of the file that starts at `from`, or nothing to find out where to go on.
+   * Returns how much Drive has got so far, or the file as soon as it is complete.
+   */
+  async sendPart(
+    address: string,
+    size: number,
+    from = 0,
+    part?: Uint8Array<ArrayBuffer>,
+  ): Promise<number | RemoteFile> {
+    const length = part?.byteLength ?? 0;
+    const range = part ? `${from}-${from + length - 1}` : '*';
+    const signal = timeLimit(length);
+    let response: Response;
+    let body = '';
+    try {
+      // The address is all it takes. It must not travel with a token.
+      response = await this.#fetch(address, {
+        method: 'PUT',
+        cache: 'no-store',
+        headers: { 'Content-Range': `bytes ${range}/${size}` },
+        body: part ?? null,
+        signal,
+      });
+      // To a browser "308" means a redirect. It may hang up instead of reading on.
+      if (response.status !== 308) body = await response.text();
+    } catch (cause) {
+      throw new OfflineError('Google Drive is out of reach', { cause });
+    }
+    if (response.ok) return toRemoteFile(JSON.parse(body) as FileResource, this.root.mark);
+    if (response.status !== 308) throw parseError(response.status, body);
+    const last = /-(\d+)$/.exec(response.headers.get('Range') ?? '')?.[1];
+    return last === undefined ? 0 : Number(last) + 1;
   }
 
   update(fileId: string, patch: FilePatch): Promise<RemoteFile> {
@@ -400,7 +514,7 @@ export class DriveClient {
     params.set('uploadType', 'multipart');
     return this.#file(`${UPLOAD_API}/files/${fileId}?${params}`, {
       method: 'PATCH',
-      ...multipart(metadata, patch.text.content),
+      ...multipart(metadata, MARKDOWN_TEXT, patch.text.content),
     });
   }
 

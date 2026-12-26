@@ -33,7 +33,7 @@ import { currentRoute } from '@/app/route.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
 import type { EditorContext, NoteEditor } from '@/editor/editor.ts';
 import { cleanTitle, displayTitle, UNTITLED } from '@/library/names.ts';
-import { isNoteDirty, type Note } from '@/library/types.ts';
+import { isItemDirty, type Note } from '@/library/types.ts';
 import { textStats } from '@/markdown/meta.ts';
 import { noteEntries } from './NoteList.tsx';
 import { Editor, type LineScroller, Preview } from './NoteText.tsx';
@@ -152,7 +152,7 @@ function SaveState({ note }: { note: Note }) {
   const { phase } = useSync();
   if (saveError) return <SaveError />;
   const isConnected = phase === 'idle' || phase === 'syncing';
-  if (isConnected && !isNoteDirty(note)) return <span>Saved in Google Drive</span>;
+  if (isConnected && !isItemDirty(note)) return <span>Saved in Google Drive</span>;
   return <span>Saved on this device{isConnected && ', Drive is next'}</span>;
 }
 

@@ -1,8 +1,18 @@
+import { md5OfFile } from '../sync/md5.ts';
 import { mergeText } from '../sync/merge.ts';
 import { Connection, isDiskFull } from './db.ts';
 import { newId } from './ids.ts';
-import { cleanTitle } from './names.ts';
-import { type Folder, type Id, isBlank, type Note, type SyncedText } from './types.ts';
+import { attachmentTitle, cleanTitle } from './names.ts';
+import {
+  type Attachment,
+  type Folder,
+  type Id,
+  type Item,
+  isAttachment,
+  isBlank,
+  type Note,
+  type SyncedText,
+} from './types.ts';
 import { type Change, UnsavedChanges } from './unsaved.ts';
 
 const FLUSH_DELAY = 200;
@@ -14,6 +24,7 @@ const RETRY_DELAY = 10_000;
 export interface LibrarySnapshot {
   notes: readonly Note[];
   folders: readonly Folder[];
+  files: readonly Attachment[];
   /** Set when the browser refused to store changes, for example because the disk is full. */
   saveError: string | null;
 }
@@ -38,6 +49,9 @@ const mergeNotes: RowMerge<Note> = (base, ours, theirs) => {
   }
   return merged;
 };
+
+type Row = Note | Folder | Attachment;
+type TableName = 'notes' | 'folders' | 'files';
 
 class Table<T extends { id: Id }> {
   readonly rows = new Map<Id, T>();
@@ -87,15 +101,29 @@ class Table<T extends { id: Id }> {
   }
 }
 
-interface ChangeMessage {
-  notes: Id[];
-  folders: Id[];
+type RowIds = { [Name in TableName]?: Id[] };
+
+interface ChangeMessage extends RowIds {
+  /** MD5 of the files whose data came or went. */
+  data?: string[];
   /** The library was emptied. */
   cleared?: boolean;
 }
 
+/** What it takes to add a file that is not a note. */
+export interface FileInit {
+  /** With the ending */
+  title: string;
+  type: string;
+  data: ArrayBuffer;
+  folderId?: Id | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 /**
- * All notes and folders, held in memory and written behind to IndexedDB.
+ * All notes, folders and files, held in memory and written behind to IndexedDB. Only the data of
+ * files stays there until someone needs it.
  *
  * Reads and writes are synchronous, so the sync engine can compare and update a note in one step
  * while someone is typing. Several tabs may have the library open: every write checks whether
@@ -107,7 +135,16 @@ export class Library {
   readonly #unsaved: UnsavedChanges | null;
   readonly #notes = new Table<Note>(mergeNotes);
   readonly #folders = new Table<Folder>(mergeFields);
+  readonly #files = new Table<Attachment>(mergeFields);
+  /** All of the above, for what works the same way with each of them. */
+  readonly #tables = [
+    ['notes', this.#notes],
+    ['folders', this.#folders],
+    ['files', this.#files],
+  ] as unknown as [TableName, Table<Row>][];
   readonly #texts = new Map<Id, SyncedText | null>();
+  /** MD5 of the files whose data is on this device. */
+  readonly #data = new Set<string>();
   readonly #listeners = new Set<() => void>();
   #snapshot: LibrarySnapshot | null = null;
   #saveError: string | null = null;
@@ -133,19 +170,27 @@ export class Library {
   /** `storage` is for changes that are made while the page is being closed. */
   static async open(name = 'notesync', storage: Storage | null = null): Promise<Library> {
     const connection = new Connection(name);
-    const [notes, folders] = await connection.run((db) =>
-      Promise.all([db.getAll('notes'), db.getAll('folders')]),
+    const [notes, folders, files, data] = await connection.run((db) =>
+      Promise.all([
+        db.getAll('notes'),
+        db.getAll('folders'),
+        db.getAll('files'),
+        db.getAllKeys('data'),
+      ]),
     );
     const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(name);
     const unsaved = storage && new UnsavedChanges(storage, name);
     const library = new Library(connection, channel, unsaved);
     for (const { id, seq, row } of notes) library.#notes.load(id, seq, row);
     for (const { id, seq, row } of folders) library.#folders.load(id, seq, row);
+    for (const { id, seq, row } of files) library.#files.load(id, seq, row);
+    for (const md5 of data) library.#data.add(md5);
     // A failure surfaces through `saveError`, and the changes stay where they are.
     await unsaved
       ?.recover((changes) => {
         library.#notes.resume(changes.notes);
         library.#folders.resume(changes.folders);
+        library.#files.resume(changes.files ?? []);
         for (const [id, text] of changes.texts) library.#texts.set(id, text);
         return library.flush();
       })
@@ -169,6 +214,19 @@ export class Library {
     return this.#folders.rows;
   }
 
+  get files(): ReadonlyMap<Id, Attachment> {
+    return this.#files.rows;
+  }
+
+  /** All notes and files. */
+  items(): Item[] {
+    return [...this.#notes.rows.values(), ...this.#files.rows.values()];
+  }
+
+  item(id: Id): Item | undefined {
+    return this.#notes.rows.get(id) ?? this.#files.rows.get(id);
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -178,6 +236,7 @@ export class Library {
     this.#snapshot ??= {
       notes: [...this.#notes.rows.values()].filter((note) => !note.purged),
       folders: [...this.#folders.rows.values()].filter((folder) => folder.deletedAt === null),
+      files: [...this.#files.rows.values()].filter((file) => !file.purged),
       saveError: this.#saveError,
     };
     return this.#snapshot;
@@ -200,17 +259,19 @@ export class Library {
     }
   }
 
-  putNote(note: Note): void {
+  putItem(item: Item): void {
     this.transact(() => {
-      this.#notes.put(note);
+      if (isAttachment(item)) this.#files.put(item);
+      else this.#notes.put(item);
       this.#changed = true;
     });
   }
 
-  removeNote(id: Id): void {
+  removeItem(id: Id): void {
     this.transact(() => {
+      if (this.#notes.rows.has(id)) this.#texts.set(id, null);
       this.#notes.remove(id);
-      this.#texts.set(id, null);
+      this.#files.remove(id);
       this.#changed = true;
     });
   }
@@ -250,7 +311,83 @@ export class Library {
     await this.#connection.run((db) => db.put('meta', value, key));
   }
 
-  // Notes
+  // The data of files
+
+  /** False when only Drive has it. */
+  hasData(file: Attachment): boolean {
+    return this.#data.has(file.md5);
+  }
+
+  async readData({ md5 }: Attachment): Promise<ArrayBuffer | null> {
+    const data = await this.#connection.run((db) => db.get('data', md5));
+    if (!data && this.#data.delete(md5)) this.#emit();
+    return data ?? null;
+  }
+
+  /** Keeps what was downloaded. Does nothing if the file is gone or has changed since. */
+  async storeData(md5: string, data: ArrayBuffer): Promise<void> {
+    await this.flush();
+    const isUsed = await this.#connection.run(async (db) => {
+      const tx = db.transaction(['files', 'data'], 'readwrite');
+      const store = async () => {
+        const users = await tx.objectStore('files').index('md5').count(md5);
+        if (users > 0) await tx.objectStore('data').put(data, md5);
+        return users > 0;
+      };
+      return (await Promise.all([store(), tx.done]))[0];
+    });
+    if (!isUsed || this.#data.has(md5)) return;
+    this.#data.add(md5);
+    this.#emit();
+    this.#post({ data: [md5] });
+  }
+
+  /**
+   * Stores files that come from outside, all of them or none. Data is too large to wait in memory
+   * until later, so this is the one change that is only made once the browser has agreed to it.
+   */
+  async addFiles(incoming: readonly FileInit[]): Promise<Attachment[]> {
+    const now = Date.now();
+    const files: Attachment[] = [];
+    for (const { title, type, data, folderId = null, createdAt, updatedAt } of incoming) {
+      files.push({
+        id: newId(),
+        title: attachmentTitle(title),
+        type,
+        size: data.byteLength,
+        md5: await md5OfFile(new Uint8Array(data)),
+        uploadAddress: null,
+        folderId,
+        pinned: false,
+        createdAt: createdAt ?? now,
+        updatedAt: updatedAt ?? now,
+        trashedAt: null,
+        purged: false,
+        rev: newId(),
+        draftFileId: null,
+        synced: null,
+      });
+    }
+    await this.#connection.run((db) => {
+      const tx = db.transaction(['files', 'data'], 'readwrite');
+      return Promise.all([
+        ...files.map((row) => tx.objectStore('files').put({ id: row.id, seq: 1, row })),
+        ...files.map(({ md5 }, i) =>
+          tx.objectStore('data').put(incoming[i]?.data as ArrayBuffer, md5),
+        ),
+        tx.done,
+      ]);
+    });
+    for (const file of files) {
+      this.#files.load(file.id, 1, file);
+      this.#data.add(file.md5);
+    }
+    this.#emit();
+    this.#post({ files: files.map(({ id }) => id), data: files.map(({ md5 }) => md5) });
+    return files;
+  }
+
+  // Notes and files
 
   createNote(
     init: Partial<
@@ -273,62 +410,62 @@ export class Library {
       synced: null,
       ...init,
     };
-    this.putNote(note);
+    this.putItem(note);
     return note;
   }
 
-  #patchNote(id: Id, patch: Partial<Note>): void {
-    const note = this.#notes.rows.get(id);
-    if (note) this.putNote({ ...note, ...patch });
+  #patch(id: Id, patch: Partial<Pick<Item, 'pinned' | 'folderId' | 'trashedAt'>>): void {
+    const item = this.item(id);
+    if (item) this.putItem({ ...item, ...patch });
   }
 
   setContent(id: Id, content: string): void {
     const note = this.#notes.rows.get(id);
     if (!note || note.content === content) return;
-    this.putNote({ ...note, content, rev: newId(), updatedAt: Date.now() });
+    this.putItem({ ...note, content, rev: newId(), updatedAt: Date.now() });
   }
 
   setTitle(id: Id, title: string): void {
-    const note = this.#notes.rows.get(id);
-    if (!note || note.title === title) return;
-    this.putNote({ ...note, title, updatedAt: Date.now() });
+    const item = this.item(id);
+    if (!item || item.title === title) return;
+    this.putItem({ ...item, title, updatedAt: Date.now() });
   }
 
   setPinned(id: Id, pinned: boolean): void {
-    this.#patchNote(id, { pinned });
+    this.#patch(id, { pinned });
   }
 
-  moveNote(id: Id, folderId: Id | null): void {
-    this.#patchNote(id, { folderId });
+  move(id: Id, folderId: Id | null): void {
+    this.#patch(id, { folderId });
   }
 
-  trashNote(id: Id): void {
-    this.#patchNote(id, { trashedAt: Date.now() });
+  trash(id: Id): void {
+    this.#patch(id, { trashedAt: Date.now() });
   }
 
-  /** Returns false when the note's folder is gone, in which case it lands at the top level. */
-  restoreNote(id: Id): boolean {
-    const note = this.#notes.rows.get(id);
-    if (!note) return true;
-    const folder = note.folderId === null ? null : this.#folders.rows.get(note.folderId);
-    const hasHome = note.folderId === null || folder?.deletedAt === null;
-    this.putNote({ ...note, trashedAt: null, folderId: hasHome ? note.folderId : null });
+  /** Returns false when the item's folder is gone, in which case it lands at the top level. */
+  restore(id: Id): boolean {
+    const item = this.item(id);
+    if (!item) return true;
+    const folder = item.folderId === null ? null : this.#folders.rows.get(item.folderId);
+    const hasHome = item.folderId === null || folder?.deletedAt === null;
+    this.putItem({ ...item, trashedAt: null, folderId: hasHome ? item.folderId : null });
     return hasHome;
   }
 
   /** Deletes for good. The Drive copy goes to, or stays in, Drive's own trash. */
-  purgeNote(id: Id): void {
-    const note = this.#notes.rows.get(id);
-    if (!note) return;
-    const driveIsDone = note.synced ? note.synced.trashed : note.draftFileId === null;
+  purge(id: Id): void {
+    const item = this.item(id);
+    if (!item) return;
+    const driveIsDone = item.synced ? item.synced.trashed : item.draftFileId === null;
     if (driveIsDone) {
-      this.removeNote(id);
+      this.removeItem(id);
     } else {
-      this.putNote({
-        ...note,
-        content: '',
-        rev: note.synced?.rev ?? note.rev,
-        trashedAt: note.trashedAt ?? Date.now(),
+      this.putItem({
+        ...item,
+        ...(isAttachment(item) ? {} : { content: '' }),
+        rev: item.synced?.rev ?? item.rev,
+        trashedAt: item.trashedAt ?? Date.now(),
         purged: true,
       });
     }
@@ -338,7 +475,7 @@ export class Library {
   discardIfBlank(id: Id): boolean {
     const note = this.#notes.rows.get(id);
     if (!note || note.synced || note.draftFileId || !isBlank(note)) return false;
-    this.removeNote(id);
+    this.removeItem(id);
     return true;
   }
 
@@ -383,16 +520,15 @@ export class Library {
     return tree;
   }
 
-  /** Deletes a folder with its subfolders and moves the notes inside to the trash. */
+  /** Deletes a folder with its subfolders and moves the notes and files inside to the trash. */
   deleteFolder(id: Id): Id[] {
     return this.transact(() => {
       const tree = this.folderTree(id);
       const trashed: Id[] = [];
-      for (const note of [...this.#notes.rows.values()]) {
-        if (note.folderId !== null && tree.has(note.folderId) && note.trashedAt === null) {
-          this.trashNote(note.id);
-          trashed.push(note.id);
-        }
+      for (const { id: itemId, folderId, trashedAt } of this.items()) {
+        if (folderId === null || !tree.has(folderId) || trashedAt !== null) continue;
+        this.trash(itemId);
+        trashed.push(itemId);
       }
       for (const folderId of tree) {
         const folder = this.#folders.rows.get(folderId);
@@ -413,17 +549,14 @@ export class Library {
     await this.#writes.catch(() => {});
     this.#unsaved?.clear();
     await this.#connection.run((db) => {
-      const tx = db.transaction(['notes', 'folders', 'texts', 'meta'], 'readwrite');
+      const tx = db.transaction(db.objectStoreNames, 'readwrite');
       return Promise.all([
-        tx.objectStore('notes').clear(),
-        tx.objectStore('folders').clear(),
-        tx.objectStore('texts').clear(),
-        tx.objectStore('meta').clear(),
+        ...Array.from(db.objectStoreNames, (name) => tx.objectStore(name).clear()),
         tx.done,
       ]);
     });
     this.#forgetAll();
-    this.#post({ notes: [], folders: [], cleared: true });
+    this.#post({ cleared: true });
   }
 
   // Persistence
@@ -442,6 +575,7 @@ export class Library {
     const changes = {
       notes: this.#notes.unsaved(),
       folders: this.#folders.unsaved(),
+      files: this.#files.unsaved(),
       texts: [...this.#texts],
     };
     if (Object.values(changes).every((list) => list.length === 0)) return;
@@ -463,43 +597,56 @@ export class Library {
 
   async #write(): Promise<void> {
     const texts = [...this.#texts];
-    const noteIds = [...this.#notes.dirty];
-    const folderIds = [...this.#folders.dirty];
-    if (texts.length + noteIds.length + folderIds.length === 0) return;
-
-    const tables = [this.#notes, this.#folders] as const;
-    for (const table of tables) {
-      for (const id of table.dirty) table.writing.add(id);
+    const work = this.#tables.map(([name, table]) => ({ name, table, ids: [...table.dirty] }));
+    if (texts.length === 0 && work.every(({ ids }) => ids.length === 0)) return;
+    for (const { table, ids } of work) {
+      for (const id of ids) table.writing.add(id);
       table.dirty.clear();
     }
 
     try {
-      const [writtenNotes, writtenFolders] = await this.#connection.run((db) => {
-        const tx = db.transaction(['notes', 'folders', 'texts'], 'readwrite');
+      const { rows, unused } = await this.#connection.run(async (db) => {
+        const tx = db.transaction(['notes', 'folders', 'files', 'texts', 'data'], 'readwrite');
+        const write = async () => {
+          const written = await Promise.all(
+            work.map(({ name, table, ids }) =>
+              writeRows(table, ids, tx.objectStore(name) as unknown as RowStore<Row>),
+            ),
+          );
+          const left = await this.#leftBehind(written.flat(), (md5) =>
+            tx.objectStore('files').index('md5').count(md5),
+          );
+          for (const md5 of left) await tx.objectStore('data').delete(md5);
+          return { rows: written, unused: left };
+        };
         const textStore = tx.objectStore('texts');
-        return Promise.all([
-          writeRows(this.#notes, noteIds, tx.objectStore('notes')),
-          writeRows(this.#folders, folderIds, tx.objectStore('folders')),
+        const [result] = await Promise.all([
+          write(),
           ...texts.map(([id, text]) => (text ? textStore.put(text) : textStore.delete(id))),
           tx.done,
         ]);
+        return result;
       });
       for (const [id, text] of texts) {
         if (this.#texts.get(id) === text) this.#texts.delete(id);
       }
+      for (const md5 of unused) this.#data.delete(md5);
       // Changes made since are written next, and until then the older copy does no harm.
-      if (this.#notes.dirty.size + this.#folders.dirty.size + this.#texts.size === 0) {
+      if (this.#texts.size === 0 && this.#tables.every(([, table]) => table.dirty.size === 0)) {
         this.#unsaved?.discard();
       }
-      const adopted = [settle(this.#notes, writtenNotes), settle(this.#folders, writtenFolders)];
+      const adopted = work.map(({ table }, i) => settle(table, rows[i] ?? []));
       if (adopted.includes(true) || this.#saveError) {
         this.#saveError = null;
         this.#emit();
       }
-      if (noteIds.length + folderIds.length > 0) this.#post({ notes: noteIds, folders: folderIds });
+      const changed = work.filter(({ ids }) => ids.length > 0);
+      if (changed.length > 0) {
+        const ids: RowIds = Object.fromEntries(changed.map(({ name, ids: list }) => [name, list]));
+        this.#post({ ...ids, data: unused });
+      }
     } catch (error) {
-      for (const id of noteIds) this.#notes.dirty.add(id);
-      for (const id of folderIds) this.#folders.dirty.add(id);
+      for (const { table, ids } of work) for (const id of ids) table.dirty.add(id);
       this.#saveError = isDiskFull(error)
         ? 'This device is out of storage space.'
         : 'The browser refused to store the change.';
@@ -507,9 +654,22 @@ export class Library {
       this.#flushAfter(RETRY_DELAY);
       throw error;
     } finally {
-      for (const id of noteIds) this.#notes.writing.delete(id);
-      for (const id of folderIds) this.#folders.writing.delete(id);
+      for (const { table, ids } of work) for (const id of ids) table.writing.delete(id);
     }
+  }
+
+  /** The data that no file needs any more, now that these rows are written. */
+  async #leftBehind(
+    written: readonly WrittenRow<Row>[],
+    countUsers: (md5: string) => Promise<number>,
+  ): Promise<string[]> {
+    const left = new Set<string>();
+    for (const { id, row } of written) {
+      const before = this.#files.stored.get(id)?.row.md5;
+      const now = row && 'md5' in row ? row.md5 : null;
+      if (before && before !== now && (await countUsers(before)) === 0) left.add(before);
+    }
+    return [...left];
   }
 
   // Other tabs
@@ -518,27 +678,34 @@ export class Library {
     this.#channel?.postMessage(message);
   }
 
-  async #reload({ notes, folders, cleared }: ChangeMessage): Promise<void> {
+  async #reload({ cleared, data = [], ...changed }: ChangeMessage): Promise<void> {
     if (cleared) return this.#forgetAll();
-    const [noteRows, folderRows] = await this.#connection.run((db) => {
-      const tx = db.transaction(['notes', 'folders']);
+    const work = this.#tables.map(([name, table]) => ({ name, table, ids: changed[name] ?? [] }));
+    const [rows, keys] = await this.#connection.run((db) => {
+      const tx = db.transaction(['notes', 'folders', 'files', 'data']);
       return Promise.all([
-        Promise.all(notes.map((id) => tx.objectStore('notes').get(id))),
-        Promise.all(folders.map((id) => tx.objectStore('folders').get(id))),
+        Promise.all(
+          work.map(({ name, ids }) => Promise.all(ids.map((id) => tx.objectStore(name).get(id)))),
+        ),
+        Promise.all(data.map((md5) => tx.objectStore('data').getKey(md5))),
       ]);
     });
-    const changedNotes = adoptRows(this.#notes, notes, noteRows);
-    const changedFolders = adoptRows(this.#folders, folders, folderRows);
-    if (changedNotes || changedFolders) this.#emit();
+    const adopted = work.map(({ table, ids }, i) => adoptRows(table, ids, rows[i] ?? []));
+    data.forEach((md5, i) => {
+      if (keys[i] === undefined) this.#data.delete(md5);
+      else this.#data.add(md5);
+    });
+    if (adopted.includes(true) || data.length > 0) this.#emit();
   }
 
   #forgetAll(): void {
-    for (const table of [this.#notes, this.#folders]) {
+    for (const [, table] of this.#tables) {
       table.rows.clear();
       table.stored.clear();
       table.dirty.clear();
     }
     this.#texts.clear();
+    this.#data.clear();
     this.#emit();
   }
 

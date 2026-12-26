@@ -1,28 +1,32 @@
 import { newId } from '../../src/library/ids.ts';
 import { Library } from '../../src/library/library.ts';
-import type { Note } from '../../src/library/types.ts';
+import type { Attachment, Note } from '../../src/library/types.ts';
 import { DriveClient } from '../../src/sync/drive.ts';
 import { SyncEngine, type SyncReport } from '../../src/sync/engine.ts';
-import type { FakeDrive } from './fake-drive.ts';
+import { type FakeDrive, refusal } from './fake-drive.ts';
 import { RealDrive } from './real-drive.ts';
 
 /** One browser with its own library, linked to a shared Drive. */
 export class Device {
   readonly library: Library;
   readonly engine: SyncEngine;
-  readonly #client: DriveClient;
+  readonly client: DriveClient;
   readonly #drive: FakeDrive | RealDrive;
+  #refusal: ((request: { method: string; path: string }) => Response | null) | null = null;
 
   private constructor(library: Library, drive: FakeDrive | RealDrive) {
     this.library = library;
     this.#drive = drive;
-    this.#client = new DriveClient({
+    this.client = new DriveClient({
       tokens: { get: async () => 'token', invalidate: () => {} },
-      fetcher: drive.fetch as typeof fetch,
+      fetcher: async (input, init) => {
+        const { pathname: path } = new URL(input instanceof Request ? input.url : input);
+        return this.#refusal?.({ method: init?.method ?? 'GET', path }) ?? drive.fetch(input, init);
+      },
       // There is no point in waiting for the simulated one.
       ...(drive instanceof RealDrive ? { root: drive.root } : { sleep: async () => {} }),
     });
-    this.engine = new SyncEngine(library, this.#client);
+    this.engine = new SyncEngine(library, this.client);
   }
 
   static async create(drive: FakeDrive | RealDrive): Promise<Device> {
@@ -42,9 +46,33 @@ export class Device {
     });
   }
 
+  /** Adds a file that is not a note. */
+  async addFile(title: string, content: string | Uint8Array, folderId: string | null = null) {
+    const data = new Uint8Array(Buffer.from(content)).buffer;
+    const type = title.endsWith('.png') ? 'image/png' : 'application/octet-stream';
+    const [file] = await this.library.addFiles([{ title, type, data, folderId }]);
+    return file as Attachment;
+  }
+
+  /** What is in a file, or null if this device does not have it. */
+  async read(file: Attachment): Promise<string | null> {
+    const data = await this.library.readData(file);
+    return data && Buffer.from(data).toString();
+  }
+
+  /** Has some requests refused for a reason of its own, until the returned `stop` is called. */
+  failWhen(
+    matches: (request: { method: string; path: string }) => boolean,
+    status: number,
+    reason: string,
+  ): { stop: () => void } {
+    this.#refusal = (request) => (matches(request) ? refusal(status, reason, reason) : null);
+    return { stop: () => (this.#refusal = null) };
+  }
+
   /** The current end of Drive's change log. */
   latestToken(): Promise<string> {
-    return this.#client.startPageToken();
+    return this.client.startPageToken();
   }
 
   /** Syncs after everything that was done so far has got around in Drive. */
@@ -67,6 +95,13 @@ export class Device {
     return this.library.getSnapshot().notes.filter((note) => note.trashedAt !== null);
   }
 
+  file(title: string): Attachment {
+    const files = this.library.getSnapshot().files.filter((file) => file.trashedAt === null);
+    const matches = files.filter((file) => file.title === title);
+    if (matches.length !== 1) throw new Error(`${matches.length} live files named ${title}`);
+    return matches[0] as Attachment;
+  }
+
   folder(name: string) {
     const matches = this.library.getSnapshot().folders.filter((folder) => folder.name === name);
     if (matches.length !== 1) throw new Error(`${matches.length} folders named ${name}`);
@@ -80,13 +115,20 @@ export class Device {
     return `${this.folderPath(folder.parentId)}${folder.name}/`;
   }
 
-  /** Live notes as "Folder/Title = content", plus empty folders, in a stable order. */
+  /**
+   * Live notes as "Folder/Title = content", files as "Folder/Name (MD5)" and folders as "Folder/",
+   * in a stable order.
+   */
   outline(): string[] {
-    const folders = this.library.getSnapshot().folders.map((folder) => this.folderPath(folder.id));
+    const { folders: known, files: all } = this.library.getSnapshot();
+    const folders = known.map((folder) => this.folderPath(folder.id));
+    const files = all
+      .filter((file) => file.trashedAt === null)
+      .map((file) => `${this.folderPath(file.folderId)}${file.title} (${file.md5})`);
     const notes = this.live().map(
       (note) =>
         `${this.folderPath(note.folderId)}${note.title || 'Untitled'}${note.pinned ? ' *' : ''} = ${note.content}`,
     );
-    return [...folders, ...notes].sort();
+    return [...folders, ...notes, ...files].sort();
   }
 }

@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 import { cleanTitle, diskName, displayTitle, titleFromFileName } from '@/library/names.ts';
-import { type Id, isBlank, isNoteDirty, type Note } from '@/library/types.ts';
+import { type Id, isBlank, isItemDirty, type Note } from '@/library/types.ts';
 import { confirm, openDialog } from './dialogs.ts';
 import { findByPath, titleFromContent } from './notes.ts';
 import { getEditingMode, getPreferences, setPreferences } from './preferences.ts';
@@ -56,9 +56,9 @@ export function trashNote(id: Id): void {
   if (!note) return;
   closeIfOpen(id);
   if (library.discardIfBlank(id)) return;
-  library.trashNote(id);
+  library.trash(id);
   toast(`Moved “${displayTitle(note.title)}” to the trash`, {
-    action: { label: 'Undo', onClick: () => library.restoreNote(id) },
+    action: { label: 'Undo', onClick: () => library.restore(id) },
   });
 }
 
@@ -66,7 +66,7 @@ export function restoreNote(id: Id): void {
   const { library } = getServices();
   const note = library.notes.get(id);
   if (!note) return;
-  const isBackHome = library.restoreNote(id);
+  const isBackHome = library.restore(id);
   navigate({ view: { type: 'all' }, noteId: id });
   toast(
     isBackHome
@@ -89,7 +89,7 @@ export async function deleteForever(id: Id): Promise<void> {
   });
   if (!isConfirmed) return;
   closeIfOpen(id);
-  library.purgeNote(id);
+  library.purge(id);
 }
 
 export async function emptyTrash(): Promise<void> {
@@ -106,7 +106,7 @@ export async function emptyTrash(): Promise<void> {
   if (!isConfirmed) return;
   navigate({ view: { type: 'trash' }, noteId: null }, { replace: true });
   library.transact(() => {
-    for (const note of inTrash()) library.purgeNote(note.id);
+    for (const note of inTrash()) library.purge(note.id);
   });
 }
 
@@ -118,7 +118,7 @@ export function purgeOldTrash(now = Date.now()): void {
   const limit = now - TRASH_DAYS * 24 * 60 * 60 * 1000;
   library.transact(() => {
     for (const note of library.getSnapshot().notes) {
-      if (note.trashedAt !== null && note.trashedAt < limit) library.purgeNote(note.id);
+      if (note.trashedAt !== null && note.trashedAt < limit) library.purge(note.id);
     }
   });
 }
@@ -145,8 +145,8 @@ export function moveNote(id: Id, folderId: Id | null): void {
   if (!note || (note.folderId === folderId && note.trashedAt === null)) return;
   const { folderId: before, trashedAt } = note;
   library.transact(() => {
-    library.moveNote(id, folderId);
-    if (trashedAt !== null) library.restoreNote(id);
+    library.move(id, folderId);
+    if (trashedAt !== null) library.restore(id);
   });
   const name = folderId === null ? 'the top level' : `“${library.folders.get(folderId)?.name}”`;
   toast(`Moved to ${name}`, {
@@ -154,8 +154,8 @@ export function moveNote(id: Id, folderId: Id | null): void {
       label: 'Undo',
       onClick: () =>
         library.transact(() => {
-          library.moveNote(id, before);
-          if (trashedAt !== null) library.trashNote(id);
+          library.move(id, before);
+          if (trashedAt !== null) library.trash(id);
         }),
     },
   });
@@ -286,7 +286,7 @@ export function saveNow(): void {
 
 export async function disconnectDrive(): Promise<void> {
   const { library, sync } = getServices();
-  const pending = library.getSnapshot().notes.filter(isNoteDirty).length;
+  const pending = library.getSnapshot().notes.filter(isItemDirty).length;
   const { isConfirmed, isOptionSet } = await confirm({
     title: 'Disconnect Google Drive?',
     text: `Your files stay in Drive and the notes stay on this device, but they are no longer kept in step.${

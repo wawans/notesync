@@ -1,3 +1,5 @@
+import { type Item, isAttachment } from './types.ts';
+
 export const UNTITLED = 'Untitled';
 
 const MARKDOWN_EXTENSION = /\.(md|markdown|mdown|mkd|txt)$/i;
@@ -15,9 +17,23 @@ export function fileNameFor(title: string): string {
   return `${displayTitle(title)}.md`;
 }
 
+/** The name of the file that belongs to a note or an attachment. */
+export function fileNameOf(item: Item): string {
+  return isAttachment(item) ? displayTitle(item.title) : fileNameFor(item.title);
+}
+
+/** macOS likes to write "é" as two characters. That looks the same, but is not equal. */
+export function attachmentTitle(fileName: string): string {
+  return displayTitle(cleanTitle(fileName.normalize('NFC')));
+}
+
 export function titleFromFileName(name: string): string {
-  // macOS likes to write "é" as two characters. That looks the same, but is not equal.
-  return name.normalize('NFC').replace(MARKDOWN_EXTENSION, '').trim() || UNTITLED;
+  return displayTitle(name.normalize('NFC').replace(MARKDOWN_EXTENSION, ''));
+}
+
+/** The part after the last dot, in lower case. */
+export function extensionOf(fileName: string): string {
+  return /[^.]\.([^./\\\s]+)$/.exec(fileName)?.[1]?.toLowerCase() ?? '';
 }
 
 /** Makes a title safe as a file name on Windows, macOS and Linux. Drive itself has no limits. */
