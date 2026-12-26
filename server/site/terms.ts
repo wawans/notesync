@@ -29,8 +29,8 @@ const plans = (operator: Operator): Html => html`
     is connected to.
   </p>
   <p>
-    You buy plans from Polar Software, Inc., USA, which sells them on our behalf, adds the tax of your
-    country and sends you the invoice. Polar’s
+    You buy plans from Polar Software, Inc., USA, which sells them on our behalf, takes care of the
+    tax in your country and sends you the invoice. Polar’s
     <a href="https://polar.sh/legal/checkout-buyer-terms">terms for buyers</a> apply to the payment, and
     these terms to the use of NoteSync.
   </p>

@@ -55,10 +55,10 @@ export const CURRENCIES = [
   ...['mxn', 'myr', 'nok', 'nzd', 'php', 'pln', 'sek', 'sgd', 'thb', 'zar'],
 ];
 
-/** Those that have no smaller unit. */
+/** Those that Polar counts in whole units. That is not the same as having no coins for less. */
 const WITHOUT_CENTS = new Set([
   ...['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga'],
-  ...['pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'],
+  ...['pyg', 'rwf', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'],
 ]);
 
 /** How many of its smallest units make a whole one. */

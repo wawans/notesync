@@ -24,9 +24,9 @@ const product = (offer: string) => {
   return found[0]!;
 };
 const currentPrices = (offer: string) =>
-  product(offer)
-    .prices.filter(({ is_archived }) => !is_archived)
-    .map(({ price_amount, price_currency }) => `${price_amount} ${price_currency}`);
+  product(offer).prices.map(
+    ({ price_amount, price_currency }) => `${price_amount} ${price_currency}`,
+  );
 
 describe('prices', () => {
   test('are up to the admin, and nothing has a price before', async () => {
@@ -73,12 +73,28 @@ describe('prices', () => {
     expect(currentPrices('once')).toEqual(['3900 usd']);
     await world.setPrices({ freeNotes: 20 });
     expect((await planOf('ada')).offers).toEqual({ ...PRICES, freeNotes: 20 });
-    // What stays the same is not sent, so that Polar does not replace a price with itself.
-    const last = world.polar.requests.findLast(({ method }) => method === 'PATCH');
-    expect(last?.body).toEqual({
-      is_archived: false,
-      metadata: { notesync: 'plan', offer: 'once', free_notes: 20 },
-    });
+  });
+
+  test('stay the same ones in Polar when only something else changes', async () => {
+    await world.setPrices();
+    const [before] = product('once').prices;
+    await world.setPrices({ yearly: 25, freeNotes: 20 });
+    expect(product('once').prices).toEqual([before]);
+  });
+
+  test('change together, or not at all', async () => {
+    await world.setPrices();
+    const refused = await world.setPrices({ freeNotes: 10, yearly: 25, once: 5_000_000 });
+    expect(await refused.json()).toMatchObject({ message: 'Amount must be at most $999,999.99.' });
+    expect(currentPrices('yearly')).toEqual(['1900 usd']);
+    expect(currentPrices('once')).toEqual(['3900 usd']);
+    expect((await planOf('ada')).offers).toEqual(PRICES);
+
+    // The same goes for the first time, when there is nothing to go back to.
+    world = new ShopWorld();
+    await world.setPrices({ once: 5_000_000 });
+    expect((await planOf('ada')).offers).toBeNull();
+    expect(product('yearly').is_archived).toBe(true);
   });
 
   test('without a number take an offer out of the shop, until it gets one again', async () => {
@@ -108,6 +124,25 @@ describe('prices', () => {
     expect((await planOf('ada')).offers).toMatchObject({ currency: 'jpy', yearly: 2900 });
     await world.setPrices({ currency: 'usd', yearly: 19, once: 39 });
     expect((await planOf('ada')).offers).toEqual(PRICES);
+    // Prices in the other currency would still be shown to people in Japan.
+    expect(currentPrices('yearly')).toEqual(['1900 usd']);
+    expect(currentPrices('once')).toEqual(['3900 usd']);
+  });
+
+  test('can move to a currency only together with everything else that is sold there', async () => {
+    await world.setPrices();
+    const prices = [{ amount_type: 'fixed', price_amount: 500, price_currency: 'usd' }] as const;
+    await world.polar.fetch('https://api.polar.sh/v1/products/', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${world.polar.token}`, 'Polar-Version': '2026-10' },
+      body: JSON.stringify({ name: 'A mug', metadata: {}, prices }),
+    });
+    const refused = await world.setPrices({ currency: 'eur' });
+    expect(await refused.json()).toMatchObject({
+      message: 'You sell “A mug” with Polar as well. Give it a price in EUR there first.',
+    });
+    expect((await planOf('ada')).offers).toEqual(PRICES);
+    expect(currentPrices('yearly')).toEqual(['1900 usd']);
   });
 
   test('are not for anybody else to change', async () => {
@@ -140,12 +175,14 @@ describe('prices', () => {
     expect(products()).toEqual([]);
 
     // Polar has rules of its own.
-    const response = await world.setPrices({ yearly: 0.2 });
-    expect(response.status).toBe(502);
-    expect(await response.json()).toEqual({
-      error: 'unavailable',
-      message: 'prices 0 fixed price_amount: Price must be at least 0.5',
-    });
+    for (const [offers, message] of [
+      [{ yearly: 0.2 }, 'Amount must be at least $0.50.'],
+      [{ currency: 'xxx' }, 'Polar does not know “xxx”.'],
+    ] as const) {
+      const response = await world.setPrices(offers);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: 'unavailable', message });
+    }
   });
 
   test('stay as they are when Polar does not answer', async () => {
@@ -333,6 +370,20 @@ describe('a token that Polar does not know', () => {
   });
 });
 
+describe('a Polar that gets too many requests', () => {
+  test('changes nothing for people, and the admin reads what to do', async () => {
+    await world.setPrices();
+    world.polar.isBusy = true;
+    expect(await (await world.setPrices({ yearly: 25 })).json()).toMatchObject({
+      message: 'Polar has no time right now. Please try again in a minute.',
+    });
+    expect((await planOf('nobody')).offers).toEqual(PRICES);
+    world.polar.isBusy = false;
+    await world.setPrices({ yearly: 25 });
+    expect((await planOf('ada')).offers?.yearly).toBe(25);
+  });
+});
+
 describe('amounts', () => {
   test('are written the way people are used to', () => {
     expect(formatPrice(19, 'usd')).toBe('$19');
@@ -344,6 +395,8 @@ describe('amounts', () => {
   test('know which currencies have no cents', () => {
     expect(centsIn('usd')).toBe(100);
     expect(centsIn('jpy')).toBe(1);
+    // Uganda has no cents either, but Polar counts in them.
+    expect(centsIn('ugx')).toBe(100);
     expect(findMistake({ ...PRICES, yearly: 19.99 })).toBeNull();
     expect(findMistake({ ...PRICES, yearly: 19.999 })).toContain('two decimal places');
     expect(findMistake({ ...PRICES, currency: 'jpy', yearly: 2900.5 })).toContain('whole numbers');

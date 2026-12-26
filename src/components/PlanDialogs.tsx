@@ -283,7 +283,7 @@ function PriceForm({ settings }: { settings: PriceSettings }) {
       </Field>
       <p className="border-t border-line pt-4 text-[0.8125rem] text-soft">
         New prices are for new customers. People who pay every year keep the price they have signed
-        up for.
+        up for. In most countries, the price includes the tax.
       </p>
       {problem && (
         <p role="alert" className="rounded-md bg-red-wash px-3 py-2">

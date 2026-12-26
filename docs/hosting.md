@@ -55,7 +55,7 @@ Until this is done, Google does not show the name of NoteSync when people connec
 
 ## 5. Sell plans
 
-Without this step, everything is free and without a limit. With it, people can have a number of notes for free, and pay for more, every year or once. Polar is the seller: it takes the payment, adds the tax of each country, writes the invoices, and pays you.
+Without this step, everything is free and without a limit. With it, people can have a number of notes for free, and pay for more, every year or once. Polar is the seller: it takes the payment, takes care of the tax in each country, writes the invoices, and pays you. For that, it keeps a [part of each payment](https://polar.sh/docs/merchant-of-record/fees).
 
 ### First without real money
 
@@ -81,8 +81,9 @@ Without this step, everything is free and without a limit. With it, people can h
 ### Day to day
 
 - **Prices** can change at any time, in the settings of NoteSync. The homepage shows the new ones at once. People who pay every year keep the price they have signed up for.
+- **Tax** is part of the price in most countries. In the USA, Canada and India, Polar adds it to the price. You can change this in Polar, under **Settings → Payments**.
 - **An empty price** takes an offer out of the shop. Without both prices, everything is free. What people have bought stays valid.
-- **The currency** is that of your organization in Polar. NoteSync changes it there as well.
+- **The currency** is that of your organization in Polar. NoteSync changes it there as well. If you sell other things with the same organization, give those a price in the new currency first.
 - **Money back:** open the order in Polar and click **Refund order**. A plan that was paid once ends with that. A yearly plan goes on until you cancel the subscription as well.
 - **Plans for testers:** create a discount of 100% with a code in Polar, under **Catalog → Discounts**. They choose a plan in NoteSync and enter the code instead of paying.
 

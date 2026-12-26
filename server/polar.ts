@@ -1,4 +1,4 @@
-/* Polar (https://polar.sh) sells the plans. It takes the money, adds the taxes, and writes the invoices. */
+/* Polar (https://polar.sh) sells the plans. It takes the money, pays the taxes, and writes the invoices. */
 
 const LIVE = 'https://api.polar.sh/v1';
 const SANDBOX = 'https://sandbox-api.polar.sh/v1';
@@ -10,6 +10,7 @@ const PAGE = 100;
 type Metadata = Record<string, string | number | boolean>;
 
 export interface Price {
+  id: string;
   amount_type: string;
   price_amount?: number;
   price_currency?: string;
@@ -18,6 +19,7 @@ export interface Price {
 
 export interface Product {
   id: string;
+  name: string;
   created_at: string;
   is_archived: boolean;
   metadata: Metadata;
@@ -51,8 +53,13 @@ export interface NewPrice {
 
 export interface ProductChanges {
   is_archived?: boolean;
+  /** Replaces all that is there. */
   metadata?: Metadata;
-  prices?: NewPrice[];
+  /**
+   * Replaces all prices. Those that stay go by their ID. One of them has to be in the default
+   * currency of the organization.
+   */
+  prices?: (NewPrice | Pick<Price, 'id'>)[];
 }
 
 export interface NewProduct {
@@ -78,13 +85,36 @@ export interface NewCheckout {
 /** Polar did not do what it was asked to. The message is meant for the admin. */
 export class PolarError extends Error {}
 
+/** What Polar has against one field of a request. */
+interface Problem {
+  type: string;
+  /** The way to the field. */
+  loc: (string | number)[];
+  msg: string;
+  input: unknown;
+}
+
+/** With these, the message says it all. */
+const SENTENCES = new Set(['value_error', 'minimum_price', 'maximum_price']);
+
+function describeProblem({ type, loc, msg, input }: Problem): string {
+  // Polar's own message lists everything it knows.
+  if (type === 'enum') return `Polar does not know “${input}”.`;
+  if (!SENTENCES.has(type)) return `${loc.at(-1)}: ${msg}`;
+  return `${msg.replace(' or 0 for free pricing', '').replace(/\.$/, '')}.`;
+}
+
 /** Polar says what is wrong in one sentence, or in a list with one entry for each field. */
 function describe(status: number, answer: unknown): string {
   if (status === 401) return 'Polar does not accept the token in POLAR_TOKEN.';
+  if (status === 429) return 'Polar has no time right now. Please try again in a minute.';
   const { error, error_description, detail } = (answer ?? {}) as Record<string, unknown>;
   if (Array.isArray(detail)) {
-    const problems = detail as { loc?: unknown[]; msg?: string }[];
-    return problems.map(({ loc = [], msg }) => `${loc.slice(1).join(' ')}: ${msg}`).join(', ');
+    // A price can be a new one or one that is there already, and Polar explains why it is neither.
+    const problems = (detail as Problem[]).filter(
+      ({ loc }) => !loc.includes('ExistingProductPrice'),
+    );
+    return problems.map(describeProblem).join(' ');
   }
   return [detail, error_description, error].find((text) => typeof text === 'string') ?? `${status}`;
 }
@@ -169,7 +199,8 @@ export class Polar {
         ...(body && { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(15_000),
       });
-      answer = await response.json();
+      // Someone who asks too often gets an empty answer.
+      answer = response.status === 429 ? null : await response.json();
     } catch (cause) {
       throw new PolarError('Polar can’t be reached right now.', { cause });
     }

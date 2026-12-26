@@ -8,7 +8,7 @@ import {
   type Plan,
   type PriceSettings,
 } from './offers.ts';
-import type { NewPrice, Polar, Product } from './polar.ts';
+import { type NewPrice, type Polar, PolarError, type Price, type Product } from './polar.ts';
 
 /** How long the prices are used before Polar is asked again. */
 const FRESH = 5 * 60_000;
@@ -50,11 +50,14 @@ const markFor = ({ id }: Account) => ({
   notesync_account: createHash('sha256').update(`notesync-account:${id}`).digest('hex'),
 });
 
-function amountIn(product: Product | undefined, currency: string): number | null {
-  const price = product?.prices.find(
-    (each) => each.amount_type === 'fixed' && each.price_currency === currency && !each.is_archived,
-  );
-  return price?.price_amount === undefined ? null : price.price_amount / centsIn(currency);
+const priceIn = (product: Product, currency: string): Price | undefined =>
+  product.prices.find((price) => price.price_currency === currency && !price.is_archived);
+
+/** In whole units, so 19.5 means $19.50. */
+function amountOf(product: Product, currency: string): number | null {
+  const price = priceIn(product, currency);
+  if (price?.amount_type !== 'fixed' || price.price_amount === undefined) return null;
+  return price.price_amount / centsIn(currency);
 }
 
 function toPrice(amount: number, currency: string): NewPrice {
@@ -111,7 +114,7 @@ export class Shop {
     const all = [products.yearly, products.once].filter((product) => product !== undefined);
     const source = all.find(({ is_archived }) => !is_archived) ?? all[0];
     const priceOf = (product: Product | undefined) =>
-      product?.is_archived ? null : amountIn(product, currency);
+      product && !product.is_archived ? amountOf(product, currency) : null;
     const offers: Offers = {
       currency,
       freeNotes: Number(source?.metadata.free_notes) || FIRST_OFFERS.freeNotes,
@@ -129,13 +132,52 @@ export class Shop {
 
   /** People who pay every year keep the price they have signed up for. */
   async change(offers: Offers): Promise<PriceSettings> {
+    const before = await this.settings();
+    try {
+      await this.#apply(offers);
+    } catch (error) {
+      // All or nothing. Otherwise, one of the prices could be a new one without anyone knowing.
+      await this.#apply(before.offers).catch(() => {});
+      throw error;
+    }
+    return this.settings();
+  }
+
+  async #apply(offers: Offers): Promise<void> {
     const { organization, products } = await this.#look();
     if (organization.default_presentment_currency !== offers.currency) {
-      // Every product needs a price in this currency, so it has to change before the prices do.
-      await this.#polar.changeCurrency(organization.id, offers.currency);
+      await this.#addPrices(products, offers);
+      await this.#changeCurrency(organization.id, offers.currency);
     }
     for (const name of OFFER_NAMES) await this.#changeProduct(name, products[name], offers);
-    return this.settings();
+  }
+
+  /** Polar changes the currency only when everything that is for sale has a price in it. */
+  async #addPrices(products: Products, { currency, ...amounts }: Offers): Promise<void> {
+    for (const name of OFFER_NAMES) {
+      const product = products[name];
+      const amount = amounts[name];
+      if (!product || product.is_archived) continue;
+      const others = product.prices.filter((price) => price.price_currency !== currency);
+      products[name] = await this.#polar.updateProduct(
+        product.id,
+        amount === null
+          ? { is_archived: true }
+          : { prices: [...others.map(({ id }) => ({ id })), toPrice(amount, currency)] },
+      );
+    }
+  }
+
+  async #changeCurrency(organizationId: string, currency: string): Promise<void> {
+    try {
+      await this.#polar.changeCurrency(organizationId, currency);
+    } catch (error) {
+      const products = await this.#polar.products({});
+      const other = products.find((each) => !each.is_archived && !priceIn(each, currency));
+      if (!other) throw error;
+      const message = `You sell “${other.name}” with Polar as well. Give it a price in ${currency.toUpperCase()} there first.`;
+      throw new PolarError(message, { cause: error });
+    }
   }
 
   async planOf(account: Account): Promise<Plan> {
@@ -210,17 +252,16 @@ export class Shop {
       if (product) await this.#polar.updateProduct(product.id, { is_archived: true, metadata });
       return;
     }
-    const prices = [toPrice(amount, currency)];
+    const price = toPrice(amount, currency);
     if (!product) {
       // Bought in any other way than through NoteSync, nobody would know whose it is.
-      await this.#polar.createProduct({ ...ABOUT[name], visibility: 'private', metadata, prices });
+      const about = { ...ABOUT[name], visibility: 'private' } as const;
+      await this.#polar.createProduct({ ...about, metadata, prices: [price] });
       return;
     }
-    const isNew = amountIn(product, currency) !== amount;
-    await this.#polar.updateProduct(product.id, {
-      is_archived: false,
-      metadata,
-      ...(isNew && { prices }),
-    });
+    const known = amountOf(product, currency) === amount ? priceIn(product, currency) : undefined;
+    // Without the prices in other currencies, which Polar would show to people from there.
+    const prices = [known ? { id: known.id } : price];
+    await this.#polar.updateProduct(product.id, { is_archived: false, metadata, prices });
   }
 }

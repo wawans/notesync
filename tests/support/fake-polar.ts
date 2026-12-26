@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { CURRENCIES } from '../../server/offers.ts';
 import type {
   NewCheckout,
   NewPrice,
@@ -16,7 +17,6 @@ const YEAR = 365 * 24 * 60 * 60 * 1000;
 type Metadata = Product['metadata'];
 
 interface StoredProduct extends Product {
-  name: string;
   isRecurring: boolean;
 }
 
@@ -42,8 +42,24 @@ class Refusal extends Error {
   }
 }
 
-const invalid = (loc: (string | number)[], msg: string) =>
-  new Refusal(422, { detail: [{ loc: ['body', ...loc], msg, type: 'value_error' }] });
+type Way = (string | number)[];
+
+const invalid = (loc: Way, msg: string, type = 'value_error', input: unknown = null) =>
+  new Refusal(422, { detail: [{ type, loc: ['body', ...loc], msg, input }] });
+
+/** What is wrong with a new price. Polar explains first why it is not one of the old ones. */
+const invalidPrice = (field: string, msg: string, type: string, input: unknown) => {
+  const id = { type: 'missing', loc: ['body', 'prices', 0, 'ExistingProductPrice', 'id'] };
+  const loc = ['body', 'prices', 0, 'function-before[_coerce_legacy_free_price()]', 'fixed', field];
+  const problems = [
+    { ...id, msg: 'Field required', input },
+    { type, loc, msg, input },
+  ];
+  return new Refusal(422, { error: 'RequestValidationError', detail: problems });
+};
+
+const KNOWN = new Set(CURRENCIES);
+const OTHERS = "Input should be 'aed', 'all', 'amd', 'aoa', 'ars', 'aud' or many more";
 
 /** An in-memory Polar that speaks the part of its API that NoteSync uses. */
 export class FakePolar {
@@ -60,6 +76,8 @@ export class FakePolar {
   readonly requests: { method: string; path: string; body: unknown }[] = [];
   /** Nobody can reach it. */
   isDown = false;
+  /** There were more requests than it allows in a minute. */
+  isBusy = false;
 
   readonly fetch = async (input: unknown, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
@@ -68,6 +86,7 @@ export class FakePolar {
     const path = url.pathname.replace(/^\/v1/, '');
     this.requests.push({ method, path, body });
     if (this.isDown) throw new TypeError('fetch failed');
+    if (this.isBusy) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
     const headers = new Headers(init.headers);
     try {
       if (headers.get('authorization') !== `Bearer ${this.token}`) {
@@ -87,8 +106,7 @@ export class FakePolar {
       case 'GET organizations':
         return this.#page([this.organization]);
       case 'PATCH organizations':
-        Object.assign(this.organization, body);
-        return this.organization;
+        return this.#move(body as { default_presentment_currency: string });
       case 'GET products':
         return this.#page(this.#filter([...this.products.values()], query));
       case 'POST products':
@@ -128,18 +146,37 @@ export class FakePolar {
     );
   }
 
-  #price({ price_amount, price_currency, amount_type }: NewPrice): Price {
-    if (price_amount < 50 && ['usd', 'eur'].includes(price_currency)) {
-      throw invalid(['prices', 0, 'fixed', 'price_amount'], 'Price must be at least 0.5');
+  #move({ default_presentment_currency: currency }: { default_presentment_currency: string }) {
+    const field = ['default_presentment_currency'];
+    if (!KNOWN.has(currency)) throw invalid(field, OTHERS, 'enum', currency);
+    for (const { is_archived, prices } of this.products.values()) {
+      if (is_archived || prices.some((price) => price.price_currency === currency)) continue;
+      throw invalid(field, 'All active products must have prices in the new currency.');
     }
-    return { amount_type, price_amount, price_currency, is_archived: false };
+    this.organization.default_presentment_currency = currency;
+    return this.organization;
+  }
+
+  #price({ price_amount, price_currency, amount_type }: NewPrice): Price {
+    if (!KNOWN.has(price_currency)) {
+      throw invalidPrice('price_currency', OTHERS, 'enum', price_currency);
+    }
+    if (price_amount < 50) {
+      const message = 'Amount must be at least $0.50 or 0 for free pricing';
+      throw invalidPrice('price_amount', message, 'minimum_price', price_amount);
+    }
+    if (price_amount > 99_999_999) {
+      const message = 'Amount must be at most $999,999.99';
+      throw invalidPrice('price_amount', message, 'maximum_price', price_amount);
+    }
+    return { id: randomUUID(), amount_type, price_amount, price_currency, is_archived: false };
   }
 
   #check(prices: Price[]): void {
     const currency = this.organization.default_presentment_currency;
-    if (!prices.some((price) => price.price_currency === currency && !price.is_archived)) {
-      throw invalid(['prices'], `A price in ${currency}, the default currency, is needed.`);
-    }
+    if (prices.some((price) => price.price_currency === currency)) return;
+    const message = 'default presentment currency must be present in the prices.';
+    throw invalid(['prices'], `The organization's ${message}`);
   }
 
   #create(product: NewProduct): Product {
@@ -161,16 +198,17 @@ export class FakePolar {
   #change(id: string, { prices, ...changes }: ProductChanges): Product {
     const product = this.products.get(id);
     if (!product) throw new Refusal(404, { error: 'ResourceNotFound', detail: 'Not found' });
-    // The old prices are still there, for the people who pay them.
-    const next = prices
-      ? [
-          ...product.prices.map((price) => ({ ...price, is_archived: true })),
-          ...prices.map((price) => this.#price(price)),
-        ]
-      : product.prices;
-    if (prices) this.#check(next);
-    Object.assign(product, changes, { prices: next });
-    return product;
+    if (prices) {
+      const next = prices.map((price) => {
+        if (!('id' in price)) return this.#price(price);
+        const known = product.prices.find(({ id }) => id === price.id);
+        if (!known) throw invalid(['prices'], 'Price does not exist.');
+        return known;
+      });
+      this.#check(next);
+      product.prices = next;
+    }
+    return Object.assign(product, changes);
   }
 
   #sell(checkout: NewCheckout): object {
