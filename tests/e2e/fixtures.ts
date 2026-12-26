@@ -142,8 +142,8 @@ export class Device {
     await this.context.setOffline(isOffline);
   }
 
-  async open(hash = ''): Promise<void> {
-    await this.page.goto(this.url + hash);
+  async open(url = this.url): Promise<void> {
+    await this.page.goto(url);
     await expect(this.page.getByRole('region').first()).toBeVisible();
     await this.page.evaluate(() => document.fonts.ready.then(() => {}));
   }

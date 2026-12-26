@@ -94,7 +94,7 @@ test('works on an address without https', async ({ newDevice, server, browserNam
   const device = await newDevice();
   const errors: string[] = [];
   device.page.on('pageerror', (error) => errors.push(error.message));
-  await device.page.goto(server.url.replace('127.0.0.1', 'notes.test'));
+  await device.open(server.url.replace('127.0.0.1', 'notes.test'));
   expect(await device.page.evaluate(() => window.isSecureContext)).toBe(false);
   await device.write('Plain', 'text');
   await device.page.reload();
