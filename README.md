@@ -18,7 +18,7 @@ Markdown notes in the browser, with a visual editor, a plain Markdown editor and
 | ----------------------------------------------------------------- | ---------------------------------------------------------- |
 | ![Markdown on the left, the preview on the right](docs/split.png) | ![The list of notes and a note on a phone](docs/phone.png) |
 
-What is finished and what comes next is in the [roadmap](ROADMAP.md).
+What is finished and what comes next is in the [roadmap](ROADMAP.md). To offer NoteSync to other people, with a homepage and paid plans, see [Open NoteSync to the public](docs/hosting.md).
 
 ## Start it
 
@@ -151,6 +151,8 @@ All of them are optional. They are read from `.env` or from the environment.
 | `HOST`                                     | Without Docker: set it to `127.0.0.1` to keep other machines out.                                    |
 | `SESSION_SECRET`                           | Encrypts the cookie. Derived from the client secret by default. Changing it signs out every browser. |
 
+A copy that is open to the public has [a few more](docs/hosting.md): `OPERATOR_NAME`, `OPERATOR_EMAIL`, `OPERATOR_ADDRESS`, `POLAR_TOKEN`, `POLAR_SANDBOX` and `ADMIN_EMAIL`. Without them there is no homepage, no limit and no payment.
+
 ## Development
 
 ```sh
@@ -168,11 +170,19 @@ Most tests don't need Google: `tests/support/fake-drive.ts` stands in for it, an
 
 GitHub runs everything else for every pull request, in Chromium, Firefox and WebKit. What ends up on `main` is published as a container image.
 
-| Folder                        | Content                                                                           |
-| ----------------------------- | --------------------------------------------------------------------------------- |
-| `server/`                     | Signs in with Google and serves the built app. Has no other task.                 |
-| `src/library/`                | Notes, files and earlier versions in IndexedDB, shared between tabs.              |
-| `src/sync/`                   | The Drive API, merging, and when to sync.                                         |
-| `src/editor/`                 | The editor, built on CodeMirror. The visual view only changes how the text looks. |
-| `src/markdown/`               | Preview, links, tags and code highlighting. HTML in notes is sanitized here.      |
-| `src/app/`, `src/components/` | The interface, built with React.                                                  |
+With `OPERATOR_NAME` and `OPERATOR_EMAIL` in `.env`, `npm run dev` shows the public pages as well. The pictures of the app on the homepage are made by `scripts/pictures.ts`, which says how to run it.
+
+| Folder                        | Content                                                                            |
+| ----------------------------- | ---------------------------------------------------------------------------------- |
+| `server/`                     | Signs in with Google and serves the built app. Asks Polar what someone has bought. |
+| `server/site/`, `src/site/`   | The homepage, the privacy policy and the terms.                                    |
+| `src/library/`                | Notes, files and earlier versions in IndexedDB, shared between tabs.               |
+| `src/sync/`                   | The Drive API, merging, and when to sync.                                          |
+| `src/editor/`                 | The editor, built on CodeMirror. The visual view only changes how the text looks.  |
+| `src/markdown/`               | Preview, links, tags and code highlighting. HTML in notes is sanitized here.       |
+| `src/app/`, `src/components/` | The interface, built with React.                                                   |
+| `src/demo/`                   | The notes in the demo on the homepage.                                             |
+
+## Licence
+
+NoteSync is free software under the [GNU Affero General Public License](LICENSE), version 3. You may use, change and share it. If you offer a changed version to others, also over the internet, they must be able to get its source code.
