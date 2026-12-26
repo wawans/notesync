@@ -2,9 +2,10 @@ const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
 /**
- * Per-file access: NoteSync can only see files it created. This is a non-sensitive scope, so a
- * self-hosted OAuth client needs no Google security review. Asking for this scope alone also keeps
- * the consent screen a plain allow/deny without per-permission checkboxes.
+ * Per-file access: NoteSync can only see files it created or that the user has picked for it. This
+ * is a non-sensitive scope, so a self-hosted OAuth client needs no Google security review. Asking
+ * for this scope alone also keeps the consent screen a plain allow/deny without per-permission
+ * checkboxes.
  */
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
@@ -26,7 +27,12 @@ export class GrantRejected extends Error {}
 /** Anything else that went wrong while talking to Google. */
 export class GoogleUnavailable extends Error {}
 
-export function authorizationUrl(client: GoogleClient, redirectUri: string, state: string): string {
+export function authorizationUrl(
+  client: GoogleClient,
+  redirectUri: string,
+  state: string,
+  more: Record<string, string> = {},
+): string {
   const url = new URL(AUTH_URL);
   url.search = new URLSearchParams({
     client_id: client.clientId,
@@ -37,8 +43,26 @@ export function authorizationUrl(client: GoogleClient, redirectUri: string, stat
     access_type: 'offline',
     // Google only returns a refresh token on consent, and every device needs its own.
     prompt: 'consent',
+    ...more,
   }).toString();
   return url.toString();
+}
+
+/** Has Google show what is in the Drive, and give access to the files that the user picks there. */
+export function pickerUrl(
+  client: GoogleClient,
+  redirectUri: string,
+  state: string,
+  { account, hasSession }: { account?: string | undefined; hasSession: boolean },
+): string {
+  return authorizationUrl(client, redirectUri, state, {
+    trigger_onepick: 'true',
+    allow_multiple: 'true',
+    // Access is given to the app, not to a token. Google keeps only 100 refresh tokens per person,
+    // so another one for every pick would sign out the other devices sooner or later.
+    ...(hasSession && { access_type: 'online' }),
+    ...(account && { login_hint: account }),
+  });
 }
 
 async function requestToken(

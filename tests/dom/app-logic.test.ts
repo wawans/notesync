@@ -49,6 +49,7 @@ describe('routes', () => {
     { view: { type: 'pinned' }, itemId: 'n1' },
     { view: { type: 'trash' }, itemId: null },
     { view: { type: 'files' }, itemId: 'f1' },
+    { view: { type: 'outside' }, itemId: 'n1' },
     { view: { type: 'folder', id: 'f1' }, itemId: 'n1' },
     { view: { type: 'tag', tag: 'work/größe' }, itemId: 'n1' },
     { view: { type: 'tag', tag: 'note' }, itemId: null },

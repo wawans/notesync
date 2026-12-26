@@ -66,6 +66,9 @@ export type Item = Note | Attachment;
 
 export const isAttachment = (item: Item): item is Attachment => 'md5' in item;
 
+/** Whether the file belongs to a place in Drive outside the NoteSync folder, where it stays. */
+export const isOutside = ({ synced }: Item): boolean => synced?.isOutside === true;
+
 export interface SyncedFolder {
   fileId: string;
   version: string;

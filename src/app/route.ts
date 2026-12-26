@@ -2,11 +2,12 @@ import { useSyncExternalStore } from 'react';
 import type { Id } from '@/library/types.ts';
 import { decodeAddress } from '@/markdown/links.ts';
 
+/** Views that need no more than their name. "outside" is what is elsewhere in Google Drive. */
+const NAMED_VIEWS = ['pinned', 'files', 'outside', 'trash'] as const;
+
 export type View =
   | { type: 'all' }
-  | { type: 'pinned' }
-  | { type: 'files' }
-  | { type: 'trash' }
+  | { type: (typeof NAMED_VIEWS)[number] }
   | { type: 'folder'; id: Id }
   | { type: 'tag'; tag: string };
 
@@ -23,10 +24,11 @@ export function parseRoute(hash: string): Route {
     .split('/')
     .map(decodeAddress);
   const [type, value] = parts;
+  const named = NAMED_VIEWS.find((name) => name === type);
   let view: View = { type: 'all' };
   let rest = parts;
-  if (type === 'pinned' || type === 'files' || type === 'trash') {
-    view = { type };
+  if (named) {
+    view = { type: named };
     rest = parts.slice(1);
   } else if (type === 'folder' && value) {
     view = { type, id: value };
@@ -40,10 +42,9 @@ export function parseRoute(hash: string): Route {
 
 export function hrefOf({ view, itemId }: Route): string {
   let href = '#/';
-  if (view.type === 'pinned' || view.type === 'files' || view.type === 'trash')
-    href += `${view.type}/`;
   if (view.type === 'folder') href += `folder/${encodeURIComponent(view.id)}/`;
-  if (view.type === 'tag') href += `tag/${encodeURIComponent(view.tag)}/`;
+  else if (view.type === 'tag') href += `tag/${encodeURIComponent(view.tag)}/`;
+  else if (view.type !== 'all') href += `${view.type}/`;
   if (itemId) return `${href}note/${encodeURIComponent(itemId)}`;
   return href === '#/' ? href : href.slice(0, -1);
 }

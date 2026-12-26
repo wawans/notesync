@@ -12,13 +12,22 @@ import {
 } from './drive.ts';
 import {
   type DriveState,
+  type Opened,
+  type Picked,
   RootMissingError,
   SyncEngine,
   type SyncIssue,
   type SyncProgress,
   type SyncReport,
 } from './engine.ts';
-import { endSession, fetchSession, ServerTokens, type Session, startSignIn } from './session.ts';
+import {
+  endSession,
+  fetchSession,
+  ServerTokens,
+  type Session,
+  startPicking,
+  startSignIn,
+} from './session.ts';
 
 /** Pause after the last edit before it is uploaded, and the longest steady typing can defer that. */
 const AFTER_EDIT = 2_500;
@@ -61,7 +70,8 @@ export interface SyncStatus {
   redirectUri: string;
 }
 
-const RUNNING_PHASES: readonly SyncPhase[] = ['idle', 'syncing', 'offline', 'error'];
+/** Signed in, and no question is open. */
+export const RUNNING_PHASES: readonly SyncPhase[] = ['idle', 'syncing', 'offline', 'error'];
 /** Only the server can say when one of these is over. */
 const SESSION_PHASES: readonly SyncPhase[] = ['unavailable', 'disconnected', 'signed-out'];
 
@@ -71,6 +81,8 @@ class UncheckedTokenError extends Error {}
 export interface ControllerOptions {
   library: Library;
   onConflicts: (titles: string[]) => void;
+  /** Hears what has become of the files that `start` was told about. */
+  onOpened?: (opened: Opened) => void;
   tokens?: TokenSource;
   fetcher?: typeof fetch;
   getSession?: () => Promise<Session>;
@@ -105,17 +117,20 @@ export class SyncController {
   /** The account that the notes here belong to, and the token that was found to be for it. */
   #checked: { accountId: string; token: string } | null = null;
   #newAccount: Account | null = null;
+  /** Waits until there is a connection, and until all questions are answered. */
+  #picked: Picked | null = null;
   #current: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #firstEditAt = 0;
   #lastRunAt = 0;
   #failures = 0;
 
-  constructor({ library, onConflicts, tokens, fetcher, getSession }: ControllerOptions) {
+  constructor(options: ControllerOptions) {
+    const { library, fetcher } = options;
     this.#library = library;
-    this.#onConflicts = onConflicts;
-    this.#getSession = getSession ?? fetchSession;
-    this.#tokens = tokens ?? new ServerTokens();
+    this.#onConflicts = options.onConflicts;
+    this.#getSession = options.getSession ?? fetchSession;
+    this.#tokens = options.tokens ?? new ServerTokens();
     this.#anyDrive = new DriveClient({ tokens: this.#tokens, fetcher });
     const checkedTokens: TokenSource = {
       get: async () => {
@@ -128,6 +143,10 @@ export class SyncController {
     this.#drive = new DriveClient({ tokens: checkedTokens, fetcher });
     this.#engine = new SyncEngine(library, this.#drive, {
       onProgress: (progress) => this.#set({ phase: 'syncing', progress }),
+      onOpened: (opened) => {
+        this.#picked = null;
+        options.onOpened?.(opened);
+      },
     });
     this.#downloads = new Downloads(library, this.#drive);
   }
@@ -139,7 +158,9 @@ export class SyncController {
 
   readonly getSnapshot = (): SyncStatus => this.#status;
 
-  async start(): Promise<void> {
+  /** `picked` is what someone has brought along from Google. */
+  async start(picked: Picked | null = null): Promise<void> {
+    this.#picked = picked;
     const listen = (target: EventTarget, type: string, handler: () => void) => {
       target.addEventListener(type, handler);
       this.#cleanups.push(() => target.removeEventListener(type, handler));
@@ -171,10 +192,22 @@ export class SyncController {
     for (const cleanup of this.#cleanups.splice(0)) cleanup();
   }
 
-  /** Goes to Google and comes back to the app with a session. */
+  /** Goes to Google and comes back to the app with a session. Rejects without a connection. */
   async connect(): Promise<void> {
-    await this.#library.flush();
+    await this.#prepareToLeave();
     startSignIn();
+  }
+
+  /** Goes to Google, where someone can pick files that NoteSync has not created. */
+  async pickFiles(): Promise<void> {
+    await this.#prepareToLeave();
+    startPicking(this.#status.email);
+  }
+
+  async #prepareToLeave(): Promise<void> {
+    await this.#library.flush();
+    // Installed on a phone, the app has no button that leads back from an error page.
+    await this.#getSession();
   }
 
   /** Signs out in this browser. Other devices and the files in Drive are not affected. */
@@ -233,7 +266,7 @@ export class SyncController {
     await this.#alone(async () => {
       const state = await this.#engine.readState();
       if (!state) return;
-      await this.#engine.unlink();
+      await this.#engine.unlink({ isSameAccount: true });
       await this.#engine.writeState({ ...state, rootId: null, pageToken: null });
     });
     await this.#run();
@@ -367,7 +400,7 @@ export class SyncController {
 
   async #syncOnce(options: { full?: boolean }): Promise<number | null> {
     if (!(await this.#isRightAccount())) return null;
-    const report: SyncReport = await this.#engine.sync(options);
+    const report: SyncReport = await this.#engine.sync({ ...options, picked: this.#picked });
     const state = await this.#engine.readState();
     this.#set({
       phase: 'idle',
@@ -462,6 +495,7 @@ export class SyncController {
   #becomeDisconnected(): void {
     this.#isLinked = false;
     this.#checked = null;
+    this.#picked = null;
     this.#tokens.invalidate();
     this.#set({
       phase: 'disconnected',

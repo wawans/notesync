@@ -13,7 +13,7 @@ import {
 import { surroundingsOf } from '@/app/media.ts';
 import { provideServices } from '@/app/services.ts';
 import { Library } from '@/library/library.ts';
-import type { Attachment, Id, Note } from '@/library/types.ts';
+import type { Attachment, Id, Item, Note, SyncedItem } from '@/library/types.ts';
 import type { SyncController } from '@/sync/controller.ts';
 
 let library: Library;
@@ -147,6 +147,47 @@ describe('links follow', () => {
     library.setTitle(plan.id, 'Next');
     expect(correctLinks(library, before)).toBe(0);
     expect(text(other)).toBe('[[Plan]]');
+  });
+});
+
+describe('links in a file from elsewhere in Drive', () => {
+  /** Only what matters here. */
+  const putElsewhere = (item: Item) =>
+    library.putItem({ ...item, synced: { isOutside: true } as SyncedItem });
+  const content = [
+    '![](../images/cat.png) [guide](docs/Guide.md#start) [[Guide]] [[docs/Guide|here]]',
+    '[plain](./docs/Guide.txt) [missing](docs/Nothing.md)',
+  ].join('\n');
+
+  it('stay as the programs around it need them, wherever NoteSync shows things', async () => {
+    const work = library.createFolder('Work');
+    const cat = await addFile('cat.png', work.id);
+    const guide = add('Guide', '', work.id);
+    const readme = add('README', content, work.id);
+    const own = add('Own', '[readme](README.md)', work.id);
+    putElsewhere(readme);
+    keepLinks(() => library.move(readme.id, null));
+    keepLinks(() => library.move(guide.id, null));
+    keepLinks(() => library.move(cat.id, null));
+    keepLinks(() => library.renameFolder(work.id, 'Office'));
+    expect(text(readme)).toBe(content);
+    // This one is only read in here.
+    expect(text(own)).toBe('[readme](../README.md)');
+  });
+
+  it('follow the new name of a file, because it gets that in Drive as well', async () => {
+    const cat = await addFile('cat.png');
+    const guide = add('Guide');
+    const readme = add('README', content);
+    for (const item of [cat, guide, readme]) putElsewhere(item);
+    keepLinks(() => library.setTitle(cat.id, 'black cat.png'));
+    keepLinks(() => library.setTitle(guide.id, 'First steps'));
+    expect(text(readme)).toBe(
+      [
+        '![](../images/black%20cat.png) [guide](docs/First%20steps.md#start) [[First steps]] [[docs/First steps|here]]',
+        '[plain](./docs/First%20steps.txt) [missing](docs/Nothing.md)',
+      ].join('\n'),
+    );
   });
 });
 

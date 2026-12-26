@@ -9,6 +9,7 @@ import {
   isAttachment,
   isBlank,
   isItemDirty,
+  isOutside,
 } from '@/library/types.ts';
 import { confirm, openDialog } from './dialogs.ts';
 import { download, exportLibrary } from './export.ts';
@@ -28,7 +29,7 @@ import { getEditingMode, getPreferences, setPreferences } from './preferences.ts
 import { currentRoute, navigate, sameView, type View } from './route.ts';
 import { getServices } from './services.ts';
 
-const plural = (count: number, one: string, many = `${one}s`) =>
+export const plural = (count: number, one: string, many = `${one}s`): string =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
 
 const isAre = (count: number): string => (count === 1 ? 'is' : 'are');
@@ -62,7 +63,7 @@ export function createNote(view: View = currentRoute().view): void {
   });
   fresh = note.id;
   if (getPreferences().mode === 'preview') setPreferences({ mode: getEditingMode() });
-  const isVisible = view.type !== 'trash' && view.type !== 'files';
+  const isVisible = !['files', 'outside', 'trash'].includes(view.type);
   navigate({ view: isVisible ? view : { type: 'all' }, itemId: note.id });
 }
 
@@ -103,8 +104,12 @@ export function trashItem(id: Id): void {
   if (library.discardIfBlank(id)) return;
   const users = notesWithLinkTo(id).length;
   library.trash(id);
+  const remarks = [
+    isOutside(item) && 'The file itself stays in Google Drive.',
+    users > 0 && `${plural(users, 'note')} ${users === 1 ? 'uses' : 'use'} it.`,
+  ];
   toast(`Moved “${displayTitle(item.title)}” to the trash`, {
-    description: users > 0 && `${plural(users, 'note')} ${users === 1 ? 'uses' : 'use'} it.`,
+    description: remarks.filter(Boolean).join(' '),
     action: { label: 'Undo', onClick: () => library.restore(id) },
   });
 }
@@ -125,10 +130,13 @@ export function restoreItem(id: Id): void {
 const itemsInTrash = (library: Library): Item[] =>
   library.items().filter((item) => item.trashedAt !== null && !item.purged);
 
-/** Files outside the trash that nothing but these notes uses. Without them, nobody would miss them. */
+/**
+ * Files outside the trash that nothing but these notes uses. Without them, nobody would miss them.
+ * A note that stays elsewhere in Drive may be opened again, so it goes on using its files.
+ */
 function filesOnlyIn(library: Library, items: readonly Item[]): Attachment[] {
   const { places } = library;
-  const leaving = new Set(items.map(({ id }) => id));
+  const leaving = new Set(items.flatMap((item) => (isOutside(item) ? [] : item.id)));
   const used = new Set<Id>();
   const left = new Set<Id>();
   for (const note of library.notes.values()) {
@@ -144,20 +152,29 @@ export async function deleteForever(id: Id): Promise<void> {
   if (!item) return;
   const files = filesOnlyIn(library, [item]);
   const them = files.length === 1 ? 'a file' : plural(files.length, 'file');
-  const { isConfirmed } = await confirm({
-    title: `Delete “${displayTitle(item.title)}” for good?`,
-    text: [
-      item.synced ? 'It disappears from all your devices' : 'This can’t be undone',
-      files.length > 0 &&
-        `, and ${them} that only this note uses ${isAre(files.length)} deleted too`,
-      '.',
-      item.synced && ' Google Drive keeps a copy in its own trash for up to 30 days.',
-    ]
-      .filter(Boolean)
-      .join(''),
-    action: 'Delete forever',
-    isDanger: true,
-  });
+  const name = displayTitle(item.title);
+  const { isConfirmed } = await confirm(
+    isOutside(item)
+      ? {
+          title: `Remove “${name}” from NoteSync?`,
+          text: 'It disappears from all your devices, but the file itself stays in Google Drive. You can open it from there again.',
+          action: 'Remove',
+        }
+      : {
+          title: `Delete “${name}” for good?`,
+          text: [
+            item.synced ? 'It disappears from all your devices' : 'This can’t be undone',
+            files.length > 0 &&
+              `, and ${them} that only this note uses ${isAre(files.length)} deleted too`,
+            '.',
+            item.synced && ' Google Drive keeps a copy in its own trash for up to 30 days.',
+          ]
+            .filter(Boolean)
+            .join(''),
+          action: 'Delete forever',
+          isDanger: true,
+        },
+  );
   if (!isConfirmed) return;
   closeIfOpen(id);
   library.transact(() => {
@@ -177,6 +194,7 @@ export async function emptyTrash(): Promise<void> {
       files.length > 0 &&
         `, together with ${plural(files.length, 'file')} that only these notes use`,
       '. Google Drive keeps a copy of what it has in its own trash for up to 30 days.',
+      inTrash.some(isOutside) && ' Files that are elsewhere in your Drive stay there.',
     ]
       .filter(Boolean)
       .join(''),
@@ -221,14 +239,15 @@ export function moveItem(id: Id, folderId: Id | null): void {
   const item = library.item(id);
   if (!item || (item.folderId === folderId && item.trashedAt === null)) return;
   const { folderId: before, title, trashedAt } = item;
-  const description = keepLinks(() => {
+  const change = keepLinks(() => {
     library.move(id, folderId);
     if (isAttachment(item)) library.setTitle(id, freeName(title, folderId, id));
     if (trashedAt !== null) library.restore(id);
   });
   const name = folderId === null ? 'the top level' : `“${library.folders.get(folderId)?.name}”`;
+  const remarks = [isOutside(item) && 'In Google Drive, the file stays where it is.', change];
   toast(`Moved to ${name}`, {
-    description,
+    description: remarks.filter(Boolean).join(' '),
     action: {
       label: 'Undo',
       onClick: () =>
@@ -312,7 +331,7 @@ export async function addToLibrary(files: readonly File[]): Promise<void> {
 }
 
 /** “a.png”, or "3 files", with the first of their names. */
-function nameFiles(paths: readonly string[]): { subject: string; names: string } {
+export function nameFiles(paths: readonly string[]): { subject: string; names: string } {
   const names = paths.map((path) => `“${path.split('/').at(-1)}”`);
   const [only = ''] = names;
   if (names.length === 1) return { subject: only, names: '' };
@@ -458,10 +477,10 @@ export function saveNow(): void {
 }
 
 /** The number of files that only Drive has. */
-export function countAbsent(): number {
+export function countAbsent(matches: (file: Attachment) => boolean = () => true): number {
   const { library } = getServices();
   const isAbsent = (file: Attachment) => !file.purged && !library.hasData(file);
-  return [...library.files.values()].filter(isAbsent).length;
+  return [...library.files.values()].filter((file) => isAbsent(file) && matches(file)).length;
 }
 
 export async function disconnectDrive(): Promise<void> {

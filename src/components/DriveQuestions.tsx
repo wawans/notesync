@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { countAbsent, countItems } from '@/app/actions.ts';
 import { confirm } from '@/app/dialogs.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
-import { isItemDirty } from '@/library/types.ts';
+import { isItemDirty, isOutside } from '@/library/types.ts';
 import { type Button, Question } from './ui.tsx';
 
 function useBusy(): [boolean, (work: () => Promise<void>) => void] {
@@ -91,7 +91,7 @@ export function MissingFolderQuestion() {
   const { sync } = getServices();
   useLibrary();
   const [isBusy, run] = useBusy();
-  const absent = countAbsent();
+  const absent = countAbsent((file) => !isOutside(file));
   return (
     <div className="space-y-2">
       <p className="pb-1 text-soft">

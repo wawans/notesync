@@ -37,6 +37,7 @@ import {
   type Query,
   snippetOf,
 } from '@/app/notes.ts';
+import { pickFiles, useCanPick } from '@/app/outside.ts';
 import { type Sort, setPreferences, usePreferences } from '@/app/preferences.ts';
 import { hrefOf, navigate, type Route, type View } from '@/app/route.ts';
 import { getServices, useLibrary, useSync } from '@/app/services.ts';
@@ -201,6 +202,11 @@ const SORT_NAMES: Record<Sort, string> = {
   title: 'Title',
 };
 
+const SEARCH_HINTS: Partial<Record<View['type'], string>> = {
+  all: 'Search all notes',
+  outside: 'Search these files',
+};
+
 /** How many entries are added to the list at a time while scrolling. */
 const PAGE = 120;
 
@@ -211,6 +217,8 @@ function useViewName(view: View): string {
       return 'Pinned';
     case 'files':
       return 'Files';
+    case 'outside':
+      return 'Elsewhere in Drive';
     case 'trash':
       return 'Trash';
     case 'tag':
@@ -224,6 +232,7 @@ function useViewName(view: View): string {
 
 function EmptyList({ view, query }: { view: View; query: string }) {
   const { phase } = useSync();
+  const canPick = useCanPick();
   if (query) {
     return (
       <div className="px-5 py-10 text-center text-soft">
@@ -243,6 +252,8 @@ function EmptyList({ view, query }: { view: View; query: string }) {
     all: 'No notes yet.',
     pinned: 'Pin the notes you need often, and they stay here.',
     files: 'Paste or drop a picture into a note, and it shows up here.',
+    outside:
+      'Markdown files from other folders of your Google Drive show up here once you open them.',
     trash: 'The trash is empty.',
     folder: 'This folder is empty.',
     tag: 'No notes with this tag.',
@@ -253,6 +264,11 @@ function EmptyList({ view, query }: { view: View; query: string }) {
       {['all', 'folder', 'tag'].includes(view.type) && (
         <Button look="primary" className="mt-4" onClick={() => createNote(view)}>
           New note
+        </Button>
+      )}
+      {view.type === 'outside' && canPick && (
+        <Button look="primary" className="mt-4" onClick={() => void pickFiles()}>
+          Open files from Drive…
         </Button>
       )}
       {view.type === 'all' && phase === 'disconnected' && (
@@ -285,6 +301,7 @@ export function NoteList({
   const { notes, files, folders } = useLibrary();
   const { sort } = usePreferences();
   const { phase } = useSync();
+  const canPick = useCanPick();
   const [search, setSearch] = useState('');
   const query = useDeferredValue(search.trim());
   const [limit, setLimit] = useState(PAGE);
@@ -308,6 +325,7 @@ export function NoteList({
     [notes, files, viewKey, sort, parsed],
   );
   const isFiles = view.type === 'files';
+  const isOutsideView = view.type === 'outside';
   // biome-ignore lint/correctness/useExhaustiveDependencies: any note or folder can change it
   const used = useMemo(
     () => (isFiles ? allTargets(library) : null),
@@ -367,14 +385,23 @@ export function NoteList({
               }))}
               trigger={<IconButton label="Sort by" icon={ArrowDownUp} />}
             />
-            {isFiles ? (
+            {isFiles && (
               <IconButton
                 label="Add files"
                 icon={Plus}
                 onClick={() => filesRef.current?.click()}
                 className="text-pencil"
               />
-            ) : (
+            )}
+            {isOutsideView && canPick && (
+              <IconButton
+                label="Open files from Drive"
+                icon={Plus}
+                onClick={() => void pickFiles()}
+                className="text-pencil"
+              />
+            )}
+            {!isFiles && !isOutsideView && (
               <IconButton
                 label="New note"
                 icon={SquarePen}
@@ -401,7 +428,7 @@ export function NoteList({
             type="search"
             enterKeyHint="search"
             aria-label={`Search in ${name}`}
-            placeholder={view.type === 'all' ? 'Search all notes' : `Search in ${name}`}
+            placeholder={SEARCH_HINTS[view.type] ?? `Search in ${name}`}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {

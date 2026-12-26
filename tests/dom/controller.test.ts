@@ -3,6 +3,7 @@ import { newId } from '@/library/ids.ts';
 import { Library } from '@/library/library.ts';
 import { SyncController, type SyncPhase } from '@/sync/controller.ts';
 import { SignedOutError } from '@/sync/drive.ts';
+import type { Opened } from '@/sync/engine.ts';
 import type { Session } from '@/sync/session.ts';
 import { FakeDrive } from '../support/fake-drive.ts';
 
@@ -16,6 +17,7 @@ let session: () => Promise<Session>;
 let isSignedOut: boolean;
 let token: string;
 let conflicts: string[][];
+let opened: Opened[];
 
 /** Lets requests and database work finish, which don't depend on the clock. */
 async function settle(): Promise<void> {
@@ -47,10 +49,12 @@ beforeEach(async () => {
   isSignedOut = false;
   token = 'token';
   conflicts = [];
+  opened = [];
   library = await Library.open(`test-${newId()}`);
   controller = new SyncController({
     library,
     onConflicts: (titles) => conflicts.push(titles),
+    onOpened: (files) => opened.push(files),
     getSession: () => session(),
     fetcher: drive.fetch as typeof fetch,
     tokens: {
@@ -71,8 +75,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function start(): Promise<void> {
-  await controller.start();
+async function start(picked: Parameters<SyncController['start']>[0] = null): Promise<void> {
+  await controller.start(picked);
   await settle();
 }
 
@@ -320,6 +324,80 @@ describe('earlier versions', () => {
     await expect(controller.revisions(note())).rejects.toThrow();
     expect(phase()).toBe('other-account');
     expect(drive.requests.map(({ path }) => path)).toEqual(['/drive/v3/about']);
+  });
+});
+
+describe('files that someone has picked in Drive', () => {
+  const pick = (folderId: string | null = null) => {
+    const { id } = drive.add({ name: 'README.md', content: 'read me' });
+    return { fileIds: [id], folderId };
+  };
+
+  it('are opened with the first sync, and only then', async () => {
+    await start(pick());
+    expect(phase()).toBe('idle');
+    expect(opened).toHaveLength(1);
+    const [note] = library.getSnapshot().notes;
+    expect(opened[0]?.ids).toEqual([note?.id]);
+    expect(note).toMatchObject({ title: 'README', content: 'read me' });
+    await pass(60 * SECOND);
+    await controller.syncNow();
+    expect(opened).toHaveLength(1);
+  });
+
+  it('wait for a connection', async () => {
+    const picked = pick();
+    let isOffline = true;
+    drive.fault = () => (isOffline ? 'drop' : null);
+    await start(picked);
+    expect(phase()).toBe('offline');
+    expect(opened).toEqual([]);
+    isOffline = false;
+    await pass(5 * SECOND);
+    expect(phase()).toBe('idle');
+    expect(opened).toHaveLength(1);
+  });
+
+  it('wait until the folder is there again', async () => {
+    library.createNote({ title: 'a', content: 'one' });
+    await start();
+    controller.stop();
+    drive.trash(drive.find('NoteSync').id);
+    await start(pick());
+    expect(phase()).toBe('root-missing');
+    expect(opened).toEqual([]);
+    await controller.recreateFolder();
+    expect(opened).toHaveLength(1);
+    expect(drive.paths()).toEqual(['NoteSync/', 'NoteSync/a.md', 'README.md']);
+  });
+
+  it('are not uploaded a second time when the folder has to be made again', async () => {
+    await start(pick());
+    library.createNote({ title: 'a', content: 'one' });
+    await controller.syncNow();
+    drive.trash(drive.find('NoteSync').id);
+    await controller.syncNow();
+    expect(phase()).toBe('root-missing');
+    await controller.recreateFolder();
+    expect(phase()).toBe('idle');
+    expect(drive.paths()).toEqual(['NoteSync/', 'NoteSync/a.md', 'README.md']);
+    const note = library.getSnapshot().notes.find(({ title }) => title === 'README');
+    library.setContent(note?.id ?? '', 'changed');
+    await controller.syncNow();
+    expect(drive.find('README.md').content).toBe('changed');
+  });
+
+  it('are forgotten when someone signs out instead', async () => {
+    drive.fault = () => 'drop';
+    await start(pick());
+    drive.fault = () => null;
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 204 }));
+    await controller.disconnect();
+    vi.unstubAllGlobals();
+    await pass(60 * SECOND);
+    expect(phase()).toBe('disconnected');
+    expect(opened).toEqual([]);
+    expect(library.notes.size).toBe(0);
   });
 });
 

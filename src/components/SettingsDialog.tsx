@@ -1,9 +1,19 @@
-import { Check, Copy, ExternalLink, FileDown, FileUp, FolderUp, RefreshCw } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FileDown,
+  FileSearch,
+  FileUp,
+  FolderUp,
+  RefreshCw,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { disconnectDrive, exportAll, importFiles } from '@/app/actions.ts';
 import { closeDialog, openDialog } from '@/app/dialogs.ts';
 import { installApp, isInstalled, useCanInstall } from '@/app/install.ts';
 import { formatDate } from '@/app/notes.ts';
+import { connectDrive, pickFiles } from '@/app/outside.ts';
 import { copyText } from '@/app/platform.ts';
 import { setPreferences, type Theme, usePreferences } from '@/app/preferences.ts';
 import { navigate } from '@/app/route.ts';
@@ -120,10 +130,10 @@ function DriveSection() {
       <div className="space-y-3">
         <p className="text-soft">
           Your notes are only in this browser. Connect Google Drive to keep them safe and to use
-          them on all your devices. They are saved as Markdown files in a folder called NoteSync,
-          and NoteSync can’t see any of your other files.
+          them on all your devices. They are saved as Markdown files in a folder called NoteSync. Of
+          your other files, NoteSync only sees what you open with it.
         </p>
-        <Button look="primary" onClick={() => void sync.connect()}>
+        <Button look="primary" onClick={() => void connectDrive()}>
           Connect Google Drive
         </Button>
       </div>
@@ -184,7 +194,7 @@ function DriveSection() {
 
       <div className="flex flex-wrap gap-2">
         {isSignedOut ? (
-          <Button look="primary" onClick={() => void sync.connect()}>
+          <Button look="primary" onClick={() => void connectDrive()}>
             Sign in again
           </Button>
         ) : (
@@ -206,6 +216,19 @@ function DriveSection() {
         )}
         <Button onClick={() => void disconnectDrive()}>Disconnect…</Button>
       </div>
+
+      {!isSignedOut && (
+        <div className="space-y-2.5 pt-1.5">
+          <p className="text-soft">
+            Is there Markdown in other folders of your Drive? NoteSync can open the files you
+            choose. They stay where they are, and your changes are saved there.
+          </p>
+          <Button onClick={() => void pickFiles()}>
+            <FileSearch size={14} aria-hidden="true" />
+            Open files from Drive…
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

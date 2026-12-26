@@ -21,6 +21,10 @@ class FakeGoogle {
   readonly drive = new FakeDrive();
   /** What a person does on Google's consent page. */
   consent: 'allow' | 'deny' = 'allow';
+  /** The files a person picks when Google shows what is in the Drive. */
+  picks: string[] = [];
+  /** The last page of Google that someone was sent to. */
+  visited = new URLSearchParams();
   /** False after the access was withdrawn in the Google account. */
   isGrantValid = true;
   /** Browsers without a connection. Playwright would answer their requests all the same. */
@@ -33,10 +37,11 @@ class FakeGoogle {
       return Response.json({ error: 'invalid_grant' }, { status: 400 });
     }
     this.isGrantValid = true;
+    const isOffline = this.visited.get('access_type') === 'offline';
     return Response.json({
       access_token: 'token',
       expires_in: 3599,
-      refresh_token: 'refresh-token',
+      ...(isOffline && { refresh_token: 'refresh-token' }),
       scope: DRIVE_SCOPE,
     });
   };
@@ -44,16 +49,20 @@ class FakeGoogle {
   /** Answers what the browser sends to Google. Nothing in these tests ever gets there. */
   async attach(context: BrowserContext): Promise<void> {
     // Redirects can't be intercepted, so the way to Google is cut short before it starts.
-    await context.route('**/api/auth/login', async (route) => {
+    await context.route(/\/api\/auth\/(login|pick)/, async (route) => {
       const url = new URL(route.request().url());
       const headers = { ...(await route.request().allHeaders()), host: url.host };
       url.hostname = '127.0.0.1';
       const response = await route.fetch({ url: url.href, headers, maxRedirects: 0 });
-      const consentPage = new URL(response.headers().location ?? '');
-      const back = new URL(consentPage.searchParams.get('redirect_uri') ?? '');
-      back.searchParams.set('state', consentPage.searchParams.get('state') ?? '');
+      this.visited = new URL(response.headers().location ?? '').searchParams;
+      const back = new URL(this.visited.get('redirect_uri') ?? '');
+      back.searchParams.set('state', this.visited.get('state') ?? '');
       if (this.consent === 'allow') back.searchParams.set('code', 'code');
       else back.searchParams.set('error', 'access_denied');
+      if (this.consent === 'allow' && this.visited.get('trigger_onepick') === 'true') {
+        back.searchParams.set('picked_file_ids', this.picks.join(','));
+        for (const id of this.picks) this.drive.hidden.delete(id);
+      }
       // Not another redirect, because WebKit doesn't take those from a test.
       await route.fulfill({
         headers: {
@@ -209,7 +218,7 @@ export class Device {
   }
 
   /** Changes the list to what one of the entries in the sidebar shows. */
-  async openView(name: 'All notes' | 'Files' | 'Trash'): Promise<void> {
+  async openView(name: 'All notes' | 'Files' | 'Elsewhere in Drive' | 'Trash'): Promise<void> {
     await this.sidebar.getByRole('link', { name: new RegExp(`^${name}`) }).click();
     await expect(this.page.getByRole('region', { name, exact: true })).toBeVisible();
   }

@@ -1,5 +1,12 @@
 import { displayTitle } from '@/library/names.ts';
-import { type Folder, type Id, type Item, isAttachment, type Note } from '@/library/types.ts';
+import {
+  type Folder,
+  type Id,
+  type Item,
+  isAttachment,
+  isOutside,
+  type Note,
+} from '@/library/types.ts';
 import { noteMeta, plainText, tagKey } from '@/markdown/meta.ts';
 import { splitFrontMatter } from '@/markdown/source.ts';
 import type { Sort } from './preferences.ts';
@@ -77,6 +84,8 @@ export function isInView(item: Item, view: View): boolean {
       return item.folderId === view.id;
     case 'files':
       return isAttachment(item);
+    case 'outside':
+      return isOutside(item);
     case 'pinned':
       return !isAttachment(item) && item.pinned;
     case 'tag':

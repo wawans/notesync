@@ -2,9 +2,16 @@ import { toast } from 'sonner';
 import type { LinkOption } from '@/editor/suggest.ts';
 import type { Library } from '@/library/library.ts';
 import { kindOf } from '@/library/media.ts';
-import { cleanTitle, extensionOf, titleFromFileName } from '@/library/names.ts';
+import { cleanTitle, extensionOf, renamed, titleFromFileName } from '@/library/names.ts';
 import { folderPath, type Places } from '@/library/places.ts';
-import { type Folder, type Id, type Item, isAttachment, type Note } from '@/library/types.ts';
+import {
+  type Folder,
+  type Id,
+  type Item,
+  isAttachment,
+  isOutside,
+  type Note,
+} from '@/library/types.ts';
 import {
   decodeAddress,
   encodeInAngles,
@@ -298,17 +305,43 @@ export function relink(
   after: Position,
   itemOf: (id: Id) => Item | undefined,
 ): string {
-  const { content } = note;
-  const edits = linksIn(note).flatMap((link): Edit[] => {
+  return withLinks(note, (link) => {
     const old = before.places.locate(link.path, before.folderId);
     const item = old && after.places.get(old.id) && itemOf(old.id);
-    if (!item) return [];
+    if (!item) return null;
     const now = after.places.locate(link.path, after.folderId);
     const isLoose = link.style === 'wiki' || !old.isExact;
     const isAsGood = now?.isExact || (isLoose && (old.isGuess || !now?.isGuess));
-    if (now?.id === item.id && isAsGood) return [];
+    if (now?.id === item.id && isAsGood) return null;
     const path = pathTo(link, item, after.folderId, after.places, old.isExact);
-    return path === null ? [] : [editOf(content, link, path, item)];
+    return path === null ? null : { path, item };
+  });
+}
+
+/**
+ * The same for a note that is elsewhere in Drive. Other programs follow its links from there, and
+ * don't know in which folder it is here. All they see of a change is that a file has a new name.
+ */
+function relinkOutside(note: Note, before: Position, itemOf: (id: Id) => Item | undefined): string {
+  return withLinks(note, (link) => {
+    const old = before.places.locate(link.path, before.folderId);
+    const item = old && itemOf(old.id);
+    if (!item || before.places.get(old.id)?.title === item.title) return null;
+    const [, folder = '', name = ''] = /^(.*\/)?(.*)$/s.exec(link.path) ?? [];
+    // A slash in a name would divide it.
+    return { path: folder + renamed(item, name).replaceAll('/', '-'), item };
+  });
+}
+
+/** Writes other paths into the links of a note. Null leaves a link as it is. */
+function withLinks(
+  note: Note,
+  change: (link: FoundLink) => { path: string; item: Item } | null,
+): string {
+  const { content } = note;
+  const edits = linksIn(note).flatMap((link): Edit[] => {
+    const goal = change(link);
+    return goal ? [editOf(content, link, goal.path, goal.item)] : [];
   });
   let text = '';
   let end = 0;
@@ -333,7 +366,10 @@ export function correctLinks(library: Library, before: Places): number {
       if (note.trashedAt !== null || note.purged) continue;
       const { folderId } = note;
       const former = { places: before, folderId: (before.get(note.id) ?? note).folderId };
-      const text = relink(note, former, { places: after, folderId }, (id) => library.item(id));
+      const itemOf = (id: Id) => library.item(id);
+      const text = isOutside(note)
+        ? relinkOutside(note, former, itemOf)
+        : relink(note, former, { places: after, folderId }, itemOf);
       if (text === note.content) continue;
       // Nobody has edited the note, so it stays where it is in the list.
       library.setContent(note.id, text, note.updatedAt);

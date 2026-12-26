@@ -27,7 +27,7 @@ import { setPreferences, usePreferences } from '@/app/preferences.ts';
 import { hrefOf, navigate, sameView, useRoute, type View } from '@/app/route.ts';
 import { getServices, useLibrary } from '@/app/services.ts';
 import { cleanTitle } from '@/library/names.ts';
-import type { Folder, Id } from '@/library/types.ts';
+import { type Folder, type Id, isOutside } from '@/library/types.ts';
 import { Logo } from './Logo.tsx';
 import { SyncButton } from './SyncButton.tsx';
 import {
@@ -414,6 +414,7 @@ export function Sidebar() {
       all: live.length,
       pinned: live.filter((note) => note.pinned).length,
       files: liveFiles.length,
+      outside: [...live, ...liveFiles].filter(isOutside).length,
       trash: notes.length - live.length + files.length - liveFiles.length,
     };
   }, [notes, files]);
@@ -451,6 +452,14 @@ export function Sidebar() {
         />
         {(counts.files > 0 || route.view.type === 'files') && (
           <ViewLink view={{ type: 'files' }} glyph="!" label="Files" count={counts.files} />
+        )}
+        {(counts.outside > 0 || route.view.type === 'outside') && (
+          <ViewLink
+            view={{ type: 'outside' }}
+            glyph=">"
+            label="Elsewhere in Drive"
+            count={counts.outside}
+          />
         )}
         <ViewLink
           view={{ type: 'trash' }}

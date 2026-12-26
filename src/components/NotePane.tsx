@@ -43,7 +43,8 @@ import { folderPath, type Places } from '@/library/places.ts';
 import { type Id, isAttachment, isItemDirty, type Note } from '@/library/types.ts';
 import { textStats } from '@/markdown/meta.ts';
 import { findSection } from '@/markdown/render.ts';
-import { itemEntries } from './entries.ts';
+import { DrivePlace } from './DrivePlace.tsx';
+import { deleteLabel, itemEntries } from './entries.ts';
 import { FileInput } from './FileInput.tsx';
 import { FilePane } from './FilePane.tsx';
 import { LinkedFrom, useLinksTo } from './LinkedFrom.tsx';
@@ -169,6 +170,7 @@ function Details({ note }: { note: Note }) {
         {note.updatedAt - note.createdAt < 1000 ? 'Created' : 'Edited'}{' '}
         {formatDate(note.updatedAt).replace(/^(Just|Yesterday)/, (word) => word.toLowerCase())}
       </time>
+      <DrivePlace item={note} />
     </p>
   );
 }
@@ -511,7 +513,7 @@ function OpenNote({
             <p className="grow pl-2 text-soft">This note is in the trash.</p>
             <Button onClick={() => restoreItem(note.id)}>Restore</Button>
             <IconButton
-              label="Delete forever"
+              label={deleteLabel(note)}
               icon={Trash2}
               onClick={() => void deleteForever(note.id)}
               className="hover:bg-red-wash! hover:text-red!"

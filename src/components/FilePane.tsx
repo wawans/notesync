@@ -11,7 +11,8 @@ import { cleanTitle, displayTitle, extensionOf } from '@/library/names.ts';
 import { folderPath } from '@/library/places.ts';
 import type { Attachment } from '@/library/types.ts';
 import { LARGE } from '@/markdown/embeds.ts';
-import { itemEntries } from './entries.ts';
+import { DrivePlace } from './DrivePlace.tsx';
+import { deleteLabel, itemEntries } from './entries.ts';
 import { LinkedFrom, useLinksTo } from './LinkedFrom.tsx';
 import { ActionMenu, Button, buttonClass, IconButton } from './ui.tsx';
 
@@ -164,6 +165,7 @@ function Details({ file }: { file: Attachment }) {
       <time dateTime={new Date(at).toISOString()} title={formatFullDate(at)}>
         {formatDate(at)}
       </time>
+      <DrivePlace item={file} />
     </p>
   );
 }
@@ -196,7 +198,7 @@ export function FilePane({ file, isPhone }: { file: Attachment; isPhone: boolean
             <p className="grow pl-2 text-soft">This file is in the trash.</p>
             <Button onClick={() => restoreItem(file.id)}>Restore</Button>
             <IconButton
-              label="Delete forever"
+              label={deleteLabel(file)}
               icon={Trash2}
               onClick={() => void deleteForever(file.id)}
               className="hover:bg-red-wash! hover:text-red!"
