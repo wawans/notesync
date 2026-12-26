@@ -191,9 +191,9 @@ describe('picking files', () => {
 
   test.each([
     ['the user turned back', 'error=access_denied', 'unpicked'],
-    ['the user picked nothing', 'code=abc', 'unpicked'],
-    ['the list is empty', 'code=abc&picked_file_ids=', 'unpicked'],
-    ['there is anything but IDs', 'code=abc&picked_file_ids=%3Cscript%3E', 'unpicked'],
+    ['the user picked nothing', 'code=abc', 'no-files'],
+    ['the list is empty', 'code=abc&picked_file_ids=', 'no-files'],
+    ['there is anything but IDs', 'code=abc&picked_file_ids=%3Cscript%3E', 'no-files'],
     ['Google reports something else', 'error=server_error', 'failed'],
   ])('tells the app when %s', async (_what, query, result) => {
     const before = (await signIn()).jar;

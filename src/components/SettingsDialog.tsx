@@ -101,7 +101,8 @@ function SetupHelp({ redirectUri }: { redirectUri: string }) {
           >
             Google Cloud console
           </a>
-          , enable the Google Drive API and create an OAuth client of the type “Web application”.
+          , enable the Google Drive API and the Google Picker API, and create an OAuth client of the
+          type “Web application”.
         </li>
         <li>
           Add this authorized redirect URI:
@@ -221,8 +222,8 @@ function DriveSection() {
         <div className="space-y-2.5 pt-1.5">
           <p className="text-soft">
             Is there Markdown in other folders of your Drive? NoteSync can open the files you
-            choose. They stay where they are, and your changes are saved there. Of Google documents,
-            you get a copy in Markdown.
+            choose. They stay where they are, and your changes are saved there. If you choose a
+            Google document, you get a Markdown copy of it.
           </p>
           <Button onClick={() => void pickFiles()}>
             <FileSearch size={14} aria-hidden="true" />

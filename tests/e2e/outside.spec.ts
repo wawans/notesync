@@ -158,6 +158,13 @@ test('comes back to where it was when nothing is picked', async ({ app, google }
   await expect(app.page.getByText('No files were chosen.')).toBeVisible();
   await expect(app.title).toHaveValue('Plan');
   await app.synced();
+
+  // Whoever runs the server may have to do something about it.
+  google.consent = 'allow';
+  google.picks = [];
+  await openFromDrive(app);
+  await expect(app.page.getByText('the Google Picker API has to be enabled')).toBeVisible();
+  await expect(app.title).toHaveValue('Plan');
 });
 
 test('does not end at an error page without a connection', async ({ app }) => {

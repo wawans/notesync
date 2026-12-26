@@ -31,6 +31,13 @@ function reportResult(result: string): void {
   const error = DRIVE_ERRORS.get(result);
   if (error) toast.error(error);
   if (result === 'unpicked') toast('No files were chosen.');
+  if (result === 'no-files') {
+    toast('No files were chosen.', {
+      description:
+        'Did Google show no list of files? Then the Google Picker API has to be enabled for this copy of NoteSync. Its README says how.',
+      duration: 20_000,
+    });
+  }
   if (result === 'connected') {
     toast.success('Google Drive is connected.', {
       description: 'Markdown files that are in it already can be opened where they are.',

@@ -46,7 +46,10 @@ type ConnectResult =
   | 'connected'
   /** Followed by #files=<id>,<id> */
   | 'picked'
+  /** The user has turned back. */
   | 'unpicked'
+  /** Google has asked, but there were no files in its answer. */
+  | 'no-files'
   | 'denied'
   | 'no-access'
   | 'expired'
@@ -175,7 +178,7 @@ export function createApp({
       if (!isPick) return finish('connected');
       const picked = c.req.query('picked_file_ids')?.split(',') ?? [];
       const fileIds = picked.filter((id) => /^[\w-]+$/.test(id));
-      return finish(fileIds.length > 0 ? 'picked' : 'unpicked', fileIds);
+      return finish(fileIds.length > 0 ? 'picked' : 'no-files', fileIds);
     } catch (cause) {
       log(`Google sign-in failed: ${cause instanceof Error ? cause.message : cause}`);
       return finish(cause instanceof GrantRejected ? 'expired' : 'failed');
