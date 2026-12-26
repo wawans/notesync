@@ -14,6 +14,7 @@ let library: Library;
 let controller: SyncController;
 let session: () => Promise<Session>;
 let isSignedOut: boolean;
+let token: string;
 let conflicts: string[][];
 
 /** Lets requests and database work finish, which don't depend on the clock. */
@@ -44,6 +45,7 @@ beforeEach(async () => {
   drive = new FakeDrive();
   session = async () => CONNECTED;
   isSignedOut = false;
+  token = 'token';
   conflicts = [];
   library = await Library.open(`test-${newId()}`);
   controller = new SyncController({
@@ -54,7 +56,7 @@ beforeEach(async () => {
     tokens: {
       get: async () => {
         if (isSignedOut) throw new SignedOutError('over');
-        return 'token';
+        return token;
       },
       invalidate: () => {},
     },
@@ -253,6 +255,71 @@ describe('files', () => {
     await pass(SECOND);
     expect(drive.paths()).toHaveLength(11);
     expect(phase()).toBe('idle');
+  });
+});
+
+describe('earlier versions', () => {
+  const note = () => {
+    const found = library.getSnapshot().notes.find(({ title }) => title === 'Plan');
+    if (!found) throw new Error('There is no plan');
+    return found;
+  };
+
+  /** Two versions, an hour apart. */
+  async function write(): Promise<void> {
+    await start();
+    const { id } = library.createNote({ title: 'Plan', content: 'one' });
+    await controller.syncNow();
+    await pass(4 * SECOND);
+    vi.setSystemTime(Date.now() + 60 * 60 * SECOND);
+    library.setContent(id, 'two');
+    await controller.syncNow();
+  }
+
+  it('come from Drive', async () => {
+    await write();
+    const revisions = await controller.revisions(note());
+    expect(revisions.map(({ size, isKept }) => [size, isKept])).toEqual([
+      [3, true],
+      [3, false],
+    ]);
+    expect(await controller.readRevision(note(), revisions[0]?.id ?? '')).toBe('one');
+  });
+
+  it('are nothing to ask Drive about before a note was uploaded or without a connection', async () => {
+    session = async () => ({ ...CONNECTED, connected: false });
+    await start();
+    library.createNote({ title: 'Plan', content: 'one' });
+    expect(await controller.revisions(note())).toEqual([]);
+    expect(drive.requests).toEqual([]);
+  });
+
+  it('can’t be had while Drive is out of reach', async () => {
+    await write();
+    drive.fault = () => 'drop';
+    await expect(controller.revisions(note())).rejects.toThrow('out of reach');
+    drive.fault = () => null;
+    isSignedOut = true;
+    await controller.syncNow();
+    expect(phase()).toBe('signed-out');
+    await expect(controller.revisions(note())).rejects.toThrow('over');
+  });
+
+  it('are only asked for with a token that belongs to the right account', async () => {
+    await write();
+    token = 'renewed';
+    drive.validTokens.add('renewed');
+    drive.requests.length = 0;
+    expect(await controller.revisions(note())).toHaveLength(2);
+    expect(drive.requests[0]?.path).toBe('/drive/v3/about');
+
+    token = 'of someone else';
+    drive.validTokens.add('of someone else');
+    drive.account = { permissionId: 'account-2', emailAddress: 'grace@example.com' };
+    drive.requests.length = 0;
+    await expect(controller.revisions(note())).rejects.toThrow();
+    expect(phase()).toBe('other-account');
+    expect(drive.requests.map(({ path }) => path)).toEqual(['/drive/v3/about']);
   });
 });
 

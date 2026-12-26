@@ -154,6 +154,36 @@ export function Editor({
 
 /* --------------------------------------------------------------- preview */
 
+/** Follows a click on a link, a picture or a button in a rendered note. */
+export function followClick(event: MouseEvent, preview: PreviewDom | null, noteId: Id): void {
+  const target = event.target as HTMLElement;
+  const copy = target.closest<HTMLElement>('.code-copy');
+  if (copy) {
+    const code = copy.parentElement?.querySelector('pre')?.textContent ?? '';
+    void copyText(code).then((isCopied) => {
+      copy.textContent = isCopied ? 'Copied' : 'Failed';
+      setTimeout(() => {
+        copy.textContent = 'Copy';
+      }, 1500);
+    });
+    return;
+  }
+  const link = target.closest('a');
+  if (!link) {
+    openEmbed(event, noteId);
+    return;
+  }
+  const href = link.getAttribute('href');
+  if (!href || link.target === '_blank' || href.startsWith('#/')) return;
+  event.preventDefault();
+  const place = surroundingsAt(link, surroundingsOf(noteId));
+  const isOwn = href.startsWith('#') && place.noteId === noteId;
+  // Footnotes and the like, which are no headings.
+  const anchor = isOwn ? preview?.findAnchor(decodeAddress(href.slice(1))) : null;
+  if (anchor) anchor.scrollIntoView({ block: 'start' });
+  else openLink(href, place.noteId);
+}
+
 export interface PreviewHandle extends LineScroller {
   /** Resolves when all pictures are there. */
   loadAll(): Promise<void>;
@@ -201,45 +231,17 @@ export function Preview({
   }, [scrollerRef]);
 
   const onClick = (event: MouseEvent) => {
-    const target = event.target as HTMLElement;
     const preview = domRef.current;
-    const { library } = getServices();
-    const task = target.closest<HTMLInputElement>('input.task-box');
-    if (task && preview) {
-      // The new state comes back through the note.
-      event.preventDefault();
-      const line = preview.lineOf(task);
-      const current = library.notes.get(note.id);
-      if (line === null || !current || current.trashedAt !== null) return;
-      const next = toggleTask(current.content, line);
-      if (next !== null) library.setContent(note.id, next);
-      return;
-    }
-    const copy = target.closest<HTMLElement>('.code-copy');
-    if (copy) {
-      const code = copy.parentElement?.querySelector('pre')?.textContent ?? '';
-      void copyText(code).then((isCopied) => {
-        copy.textContent = isCopied ? 'Copied' : 'Failed';
-        setTimeout(() => {
-          copy.textContent = 'Copy';
-        }, 1500);
-      });
-      return;
-    }
-    const link = target.closest('a');
-    if (!link) {
-      openEmbed(event, note.id);
-      return;
-    }
-    const href = link.getAttribute('href');
-    if (!href || link.target === '_blank' || href.startsWith('#/')) return;
+    const task = (event.target as HTMLElement).closest<HTMLInputElement>('input.task-box');
+    if (!task || !preview) return followClick(event, preview, note.id);
+    // The new state comes back through the note.
     event.preventDefault();
-    const place = surroundingsAt(link, surroundingsOf(note.id));
-    const isOwn = href.startsWith('#') && place.noteId === note.id;
-    // Footnotes and the like, which are no headings.
-    const anchor = isOwn ? preview?.findAnchor(decodeAddress(href.slice(1))) : null;
-    if (anchor) anchor.scrollIntoView({ block: 'start' });
-    else openLink(href, place.noteId);
+    const { library } = getServices();
+    const line = preview.lineOf(task);
+    const current = library.notes.get(note.id);
+    if (line === null || !current || current.trashedAt !== null) return;
+    const next = toggleTask(current.content, line);
+    if (next !== null) library.setContent(note.id, next);
   };
 
   return (

@@ -13,6 +13,14 @@ export function displayTitle(title: string): string {
   return title.trim() || UNTITLED;
 }
 
+/** "Plan (conflict 2026-03-01 14.30)". Without a colon, which not every disk allows in names. */
+export function stampedTitle(title: string, word: string, at: number): string {
+  const date = new Date(at);
+  const two = (value: number) => String(value).padStart(2, '0');
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return `${displayTitle(title)} (${word} ${day} ${two(date.getHours())}.${two(date.getMinutes())})`;
+}
+
 export function fileNameFor(title: string): string {
   return `${displayTitle(title)}.md`;
 }

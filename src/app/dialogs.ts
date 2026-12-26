@@ -17,6 +17,7 @@ export type DialogState =
   | { type: 'move-folder'; id: Id }
   | { type: 'rename-file'; id: Id }
   | { type: 'picture'; id: Id }
+  | { type: 'versions'; id: Id }
   | ({ type: 'confirm'; answer: (result: ConfirmResult) => void } & Confirmation);
 
 export interface ConfirmResult {

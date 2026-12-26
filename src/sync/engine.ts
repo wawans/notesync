@@ -1,6 +1,12 @@
 import { newId } from '../library/ids.ts';
 import type { Library } from '../library/library.ts';
-import { attachmentTitle, displayTitle, fileNameOf, titleFromFileName } from '../library/names.ts';
+import {
+  attachmentTitle,
+  displayTitle,
+  fileNameOf,
+  stampedTitle,
+  titleFromFileName,
+} from '../library/names.ts';
 import {
   type Folder,
   hasUnsyncedContent,
@@ -15,6 +21,7 @@ import {
   type SyncedItem,
   type SyncedText,
 } from '../library/types.ts';
+import { BREAK, isMostlyGone, LONGEST_SPELL } from '../library/versions.ts';
 import {
   type DriveClient,
   DriveError,
@@ -149,13 +156,6 @@ async function pool<T>(items: Iterable<T>, size: number, work: (item: T) => Prom
   if (rejected) throw rejected.reason;
 }
 
-function conflictTitle(title: string, at: number): string {
-  const date = new Date(at);
-  const two = (value: number) => String(value).padStart(2, '0');
-  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
-  return `${displayTitle(title)} (conflict ${day} ${two(date.getHours())}.${two(date.getMinutes())})`;
-}
-
 export class SyncEngine {
   readonly #library: Library;
   readonly #drive: DriveClient;
@@ -167,6 +167,8 @@ export class SyncEngine {
   #incomplete = false;
   /** Files that Drive has refused, and when to try again. */
   readonly #refused = new Map<Id, { issue: SyncIssue; until: number }>();
+  /** When Drive was last told to keep what was in a file, by its ID. */
+  readonly #keptAt = new Map<string, number>();
 
   constructor(library: Library, drive: DriveClient, options: EngineOptions = {}) {
     this.#library = library;
@@ -763,7 +765,7 @@ export class SyncEngine {
 
   #keepConflictCopy(note: Note, theirs: string, modifiedAt: number): void {
     this.#library.createNote({
-      title: conflictTitle(note.title, modifiedAt),
+      title: stampedTitle(note.title, 'conflict', modifiedAt),
       content: theirs,
       folderId: note.folderId,
       createdAt: note.createdAt,
@@ -1039,17 +1041,18 @@ export class SyncEngine {
     if (!item) return;
     if (!item.synced) return this.#pushNewItem(item);
 
+    let before: RemoteFile | null = null;
     const isRestored = item.synced.trashed && item.trashedAt === null;
     if (hasUnsyncedContent(item) || isRestored) {
       // Drive has no conditional update. Looking right before writing keeps the window in which
       // another device's edit could be overwritten down to a fraction of a second.
-      const remote = await this.#drive.get(item.synced.fileId);
-      if (!remote) {
+      before = await this.#drive.get(item.synced.fileId);
+      if (!before) {
         this.#incomplete = true;
         return;
       }
-      if (!isSameState(item.synced, remote)) {
-        if (!(await this.#catchUp(id, remote))) return;
+      if (!isSameState(item.synced, before)) {
+        if (!(await this.#catchUp(id, before))) return;
         await library.flush();
         item = library.item(id);
         if (!item) return;
@@ -1085,6 +1088,28 @@ export class SyncEngine {
 
     const remote = await this.#drive.update(synced.fileId, patch);
     await this.#recordUpload(item, patch, remote);
+    if (patch.text && before) await this.#keepReplaced(before, remote.size);
+  }
+
+  /**
+   * Drive forgets what was in a file after 30 days, and much sooner when someone writes a lot. So
+   * it is told what to keep: what was there before a break, and what is mostly gone now.
+   */
+  async #keepReplaced(before: RemoteFile, sizeNow: number): Promise<void> {
+    const now = Date.now();
+    const keptAt = this.#keptAt.get(before.id) ?? now;
+    const isWorthKeeping =
+      now - before.modifiedAt > BREAK ||
+      now - keptAt > LONGEST_SPELL ||
+      isMostlyGone(before.size, sizeNow);
+    this.#keptAt.set(before.id, isWorthKeeping ? now : keptAt);
+    if (!isWorthKeeping || !before.revisionId || before.size === 0) return;
+    try {
+      await this.#drive.keepRevision(before.id, before.revisionId);
+    } catch (error) {
+      // What matters has arrived already.
+      if (!(error instanceof DriveError)) throw error;
+    }
   }
 
   async #pushNewItem(item: Item): Promise<void> {

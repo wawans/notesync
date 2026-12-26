@@ -15,6 +15,7 @@ import {
   type SyncedText,
 } from './types.ts';
 import { type Change, UnsavedChanges } from './unsaved.ts';
+import { follow, pickSuperfluous, roomFor, type Spell, type Version } from './versions.ts';
 
 const FLUSH_DELAY = 200;
 /** Upper bound on how long steady typing can postpone a write. */
@@ -146,6 +147,11 @@ export class Library {
     ['files', this.#files],
   ] as unknown as [TableName, Table<Row>][];
   readonly #texts = new Map<Id, SyncedText | null>();
+  /** What notes said before, on its way to IndexedDB. */
+  #versions: Version[] = [];
+  /** Notes that were deleted for good. What they said before goes with them. */
+  readonly #forgotten = new Set<Id>();
+  readonly #spells = new Map<Id, Spell>();
   /** MD5 of the files whose data is on this device. */
   readonly #data = new Set<string>();
   readonly #listeners = new Set<() => void>();
@@ -197,6 +203,7 @@ export class Library {
         library.#folders.resume(changes.folders);
         library.#files.resume(changes.files ?? []);
         for (const [id, text] of changes.texts) library.#texts.set(id, text);
+        library.#versions.push(...(changes.versions ?? []));
         return library.flush();
       })
       .catch(() => {});
@@ -280,15 +287,23 @@ export class Library {
 
   putItem(item: Item): void {
     this.transact(() => {
-      if (isAttachment(item)) this.#files.put(item);
-      else this.#notes.put(item);
+      if (isAttachment(item)) {
+        this.#files.put(item);
+      } else {
+        const before = this.#notes.rows.get(item.id);
+        if (before && !item.purged) this.#keepVersion(before, item);
+        this.#notes.put(item);
+      }
       this.#touch();
     });
   }
 
   removeItem(id: Id): void {
     this.transact(() => {
-      if (this.#notes.rows.has(id)) this.#texts.set(id, null);
+      if (this.#notes.rows.has(id)) {
+        this.#texts.set(id, null);
+        this.#forgetVersions(id);
+      }
       this.#notes.remove(id);
       this.#files.remove(id);
       this.#touch();
@@ -445,6 +460,12 @@ export class Library {
     this.putItem({ ...note, content, rev: newId(), updatedAt });
   }
 
+  /** Goes back to an earlier version. What the note says now becomes one, too. */
+  setVersion(id: Id, content: string): void {
+    this.#spells.delete(id);
+    this.setContent(id, content);
+  }
+
   setTitle(id: Id, title: string): void {
     const item = this.item(id);
     if (!item || item.title === title) return;
@@ -481,6 +502,7 @@ export class Library {
     if (driveIsDone) {
       this.removeItem(id);
     } else {
+      this.#forgetVersions(id);
       this.putItem({
         ...item,
         ...(isAttachment(item) ? {} : { content: '' }),
@@ -497,6 +519,60 @@ export class Library {
     if (!note || note.synced || note.draftFileId || !isBlank(note)) return false;
     this.removeItem(id);
     return true;
+  }
+
+  // Earlier versions of notes
+
+  /** What a note said before, as far as this device knows. The latest comes first. */
+  async versions(id: Id): Promise<Version[]> {
+    // Without space there may be nothing new, but still something to show.
+    await this.flush().catch(() => {});
+    const found = await this.#connection.run((db) => db.getAll('versions', versionsOf(id)));
+    return found.reverse();
+  }
+
+  #keepVersion(before: Note, after: Note): void {
+    if (before.rev === after.rev || before.content === after.content) return;
+    const { id } = before;
+    const textOf = ({ content, updatedAt }: Note) => ({ content, at: updatedAt });
+    const { spell, kept } = follow(this.#spells.get(id), textOf(before), textOf(after));
+    this.#spells.set(id, spell);
+    if (kept) this.#versions.push({ noteId: id, ...kept });
+  }
+
+  #forgetVersions(id: Id): void {
+    this.#versions = this.#versions.filter(({ noteId }) => noteId !== id);
+    this.#spells.delete(id);
+    this.#forgotten.add(id);
+  }
+
+  /** Runs before the new text is stored, so that there is no moment without either of them. */
+  async #writeVersions(): Promise<void> {
+    const versions = this.#versions.splice(0);
+    const forgotten = [...this.#forgotten];
+    if (versions.length === 0 && forgotten.length === 0) return;
+    this.#forgotten.clear();
+    try {
+      await this.#connection.run(async (db) => {
+        const tx = db.transaction('versions', 'readwrite');
+        const work = async () => {
+          for (const version of versions) {
+            const { noteId, content } = version;
+            await tx.store.put(version);
+            const times = (await tx.store.getAllKeys(versionsOf(noteId))).map(([, at]) => at);
+            for (const at of pickSuperfluous(times, roomFor(content.length))) {
+              await tx.store.delete([noteId, at]);
+            }
+          }
+          for (const id of forgotten) await tx.store.delete(versionsOf(id));
+        };
+        await Promise.all([work(), tx.done]);
+      });
+    } catch (error) {
+      for (const id of forgotten) this.#forgotten.add(id);
+      // When space is short, it is better spent on what notes say now.
+      if (!isDiskFull(error)) this.#versions.unshift(...versions);
+    }
   }
 
   // Folders
@@ -597,6 +673,7 @@ export class Library {
       folders: this.#folders.unsaved(),
       files: this.#files.unsaved(),
       texts: [...this.#texts],
+      versions: this.#versions,
     };
     if (Object.values(changes).every((list) => list.length === 0)) return;
     this.#unsaved?.keep(changes);
@@ -616,6 +693,7 @@ export class Library {
   }
 
   async #write(): Promise<void> {
+    await this.#writeVersions();
     const texts = [...this.#texts];
     const work = this.#tables.map(([name, table]) => ({ name, table, ids: [...table.dirty] }));
     if (texts.length === 0 && work.every(({ ids }) => ids.length === 0)) return;
@@ -726,6 +804,9 @@ export class Library {
     }
     this.#texts.clear();
     this.#data.clear();
+    this.#versions = [];
+    this.#forgotten.clear();
+    this.#spells.clear();
     this.#emit();
   }
 
@@ -735,6 +816,9 @@ export class Library {
     for (const listener of this.#listeners) listener();
   }
 }
+
+/** The keys of all versions of a note, from the first to the last. */
+const versionsOf = (id: Id): IDBKeyRange => IDBKeyRange.bound([id], [id, []]);
 
 interface RowStore<T> {
   get(id: Id): Promise<{ id: Id; seq: number; row: T } | undefined>;

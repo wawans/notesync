@@ -1,4 +1,14 @@
-import { Copy, Download, FolderInput, Pencil, Pin, PinOff, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  FolderInput,
+  History,
+  Pencil,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import {
   deleteForever,
   downloadItem,
@@ -61,6 +71,11 @@ export function itemEntries(item: Item, extra?: MenuEntry): MenuEntry[] {
     move,
     { label: 'Duplicate', icon: Copy, onSelect: () => duplicateNote(id) },
     save,
+    {
+      label: 'Earlier versions…',
+      icon: History,
+      onSelect: () => openDialog({ type: 'versions', id }),
+    },
     ...(extra ? [extra] : []),
     null,
     trash,

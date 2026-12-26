@@ -1,4 +1,5 @@
 import { newId } from '../library/ids.ts';
+import { pickSuperfluous } from '../library/versions.ts';
 import { md5 } from './md5.ts';
 
 const API = 'https://www.googleapis.com/drive/v3';
@@ -7,7 +8,7 @@ const FOLDER_TYPE = 'application/vnd.google-apps.folder';
 const MARKDOWN_TYPE = 'text/markdown';
 const MARKDOWN_TEXT = `${MARKDOWN_TYPE}; charset=UTF-8`;
 const FILE_FIELDS =
-  'id,name,mimeType,size,parents,trashed,explicitlyTrashed,trashedTime,version,md5Checksum,createdTime,modifiedTime,appProperties';
+  'id,name,mimeType,size,parents,trashed,explicitlyTrashed,trashedTime,version,headRevisionId,md5Checksum,createdTime,modifiedTime,appProperties';
 
 /** The folder that holds all notes. */
 export interface RootFolder {
@@ -73,7 +74,10 @@ export interface RemoteFile {
   /** False when only a folder around it is in the trash. */
   explicitlyTrashed: boolean;
   trashedAt: number | null;
+  /** Counts every change of the file. Not to be confused with its revisions. */
   version: string;
+  /** Which of its revisions is in the file now. */
+  revisionId: string | null;
   md5: string;
   createdAt: number;
   modifiedAt: number;
@@ -83,6 +87,19 @@ export interface RemoteFile {
    * change the file, which gives them away.
    */
   written: string | null;
+}
+
+/** What was in a file at some time. */
+export interface Revision {
+  id: string;
+  /** When that was written. */
+  at: number;
+  size: number;
+  md5: string;
+  /** Drive deletes the others after 30 days, or as soon as there are 100 newer ones. */
+  isKept: boolean;
+  /** Null for the person who is signed in. */
+  author: string | null;
 }
 
 export interface RemoteChange {
@@ -131,10 +148,20 @@ interface FileResource {
   explicitlyTrashed?: boolean;
   trashedTime?: string;
   version: string;
+  headRevisionId?: string;
   md5Checksum?: string;
   createdTime: string;
   modifiedTime: string;
   appProperties?: Record<string, string>;
+}
+
+interface RevisionResource {
+  id: string;
+  modifiedTime: string;
+  size?: string;
+  md5Checksum?: string;
+  keepForever?: boolean;
+  lastModifyingUser?: { displayName?: string; me?: boolean };
 }
 
 function kindOf({ mimeType, name }: FileResource): RemoteFile['kind'] {
@@ -159,6 +186,7 @@ function toRemoteFile(file: FileResource, rootMark: string): RemoteFile {
     explicitlyTrashed: file.explicitlyTrashed ?? false,
     trashedAt: file.trashedTime ? Date.parse(file.trashedTime) : null,
     version: file.version,
+    revisionId: file.headRevisionId ?? null,
     md5: file.md5Checksum ?? '',
     createdAt: Date.parse(file.createdTime),
     modifiedAt: Date.parse(file.modifiedTime),
@@ -371,17 +399,65 @@ export class DriveClient {
     return this.#request(`${API}/files/${fileId}?alt=media`, {}, read, size);
   }
 
-  /** What was in the file before. Drive forgets that after 30 days, or sooner if a lot happens. */
+  /** Everything that was in a file as far as Drive still knows, up to what is in it now. */
+  async revisions(fileId: string): Promise<Revision[]> {
+    const fields = 'id,modifiedTime,size,md5Checksum,keepForever,lastModifyingUser(displayName,me)';
+    // There can't be more than 300: those that are kept, and 100 others.
+    const { revisions } = await this.#json<{ revisions: RevisionResource[] }>(
+      `${API}/files/${fileId}/revisions?pageSize=1000&fields=revisions(${fields})`,
+    );
+    return revisions.map((revision) => ({
+      id: revision.id,
+      at: Date.parse(revision.modifiedTime),
+      size: Number(revision.size ?? 0),
+      md5: revision.md5Checksum ?? '',
+      isKept: revision.keepForever ?? false,
+      author: revision.lastModifyingUser?.me
+        ? null
+        : (revision.lastModifyingUser?.displayName ?? null),
+    }));
+  }
+
+  downloadRevision(fileId: string, revisionId: string): Promise<string> {
+    return this.#text(`${fileId}/revisions/${revisionId}`);
+  }
+
+  /** What was in the file before, or null if Drive has forgotten it. */
   async downloadEarlier(fileId: string, checksum: string): Promise<string | null> {
     try {
-      const { revisions } = await this.#json<{ revisions: { id: string; md5Checksum?: string }[] }>(
-        `${API}/files/${fileId}/revisions?pageSize=1000&fields=revisions(id,md5Checksum)`,
-      );
-      const match = revisions.find(({ md5Checksum }) => md5Checksum === checksum);
-      return match ? await this.#text(`${fileId}/revisions/${match.id}`) : null;
+      const revisions = await this.revisions(fileId);
+      const match = revisions.find((revision) => revision.md5 === checksum);
+      return match ? await this.downloadRevision(fileId, match.id) : null;
     } catch (error) {
       if (error instanceof DriveError && !error.isRetryable) return null;
       throw error;
+    }
+  }
+
+  /** Makes sure that Drive does not forget a revision. */
+  async keepRevision(fileId: string, revisionId: string): Promise<void> {
+    const path = `${API}/files/${fileId}/revisions`;
+    const mark = () =>
+      this.#json(`${path}/${revisionId}?fields=id`, {
+        method: 'PATCH',
+        ...json({ keepForever: true }),
+      });
+    try {
+      await mark();
+    } catch (error) {
+      if (!(error instanceof DriveError) || error.reason !== 'keptRevisionsLimitExceeded') {
+        throw error;
+      }
+      // Of each file Drive keeps 200 that way. To take the mark from one of them makes no room.
+      const kept = (await this.revisions(fileId)).filter(({ isKept }) => isKept);
+      const [time] = pickSuperfluous(
+        kept.map(({ at }) => at),
+        kept.length - 1,
+      );
+      const superfluous = kept.find(({ at }) => at === time);
+      if (!superfluous) throw error;
+      await this.#request(`${path}/${superfluous.id}`, { method: 'DELETE' }, async () => {});
+      await mark();
     }
   }
 

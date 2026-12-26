@@ -1,5 +1,6 @@
 import { type DBSchema, type IDBPDatabase, openDB } from 'idb';
 import type { Attachment, Folder, Id, Note, SyncedText } from './types.ts';
+import type { Version } from './versions.ts';
 
 /** `seq` counts writes to a record, so a tab can tell that another tab wrote in between. */
 export interface StoredRow<T> {
@@ -18,13 +19,15 @@ export interface Schema extends DBSchema {
    */
   data: { key: string; value: ArrayBuffer };
   texts: { key: Id; value: SyncedText };
+  /** What notes said before. Only read when someone asks for it. */
+  versions: { key: [Id, number]; value: Version };
   meta: { key: string; value: unknown };
 }
 
 export type Database = IDBPDatabase<Schema>;
 
 function openDatabase(name: string): Promise<Database> {
-  return openDB<Schema>(name, 2, {
+  return openDB<Schema>(name, 3, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore('notes', { keyPath: 'id' });
@@ -36,6 +39,7 @@ function openDatabase(name: string): Promise<Database> {
         db.createObjectStore('files', { keyPath: 'id' }).createIndex('md5', 'row.md5');
         db.createObjectStore('data');
       }
+      if (oldVersion < 3) db.createObjectStore('versions', { keyPath: ['noteId', 'at'] });
     },
     blocking(_current, _blocked, event) {
       // A newer version of the app is upgrading the database in another tab.

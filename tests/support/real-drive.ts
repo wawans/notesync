@@ -206,6 +206,16 @@ export class RealDrive {
     return Promise.all(texts);
   }
 
+  /** The same, but only what Drive keeps for good. */
+  async keptVersions(file: string): Promise<string[]> {
+    const path = `${API}/files/${await this.#pick(file)}/revisions`;
+    const { revisions } = await ask<{ revisions: { id: string; keepForever?: boolean }[] }>(
+      `${path}?fields=revisions(id,keepForever)`,
+    );
+    const kept = revisions.filter(({ keepForever }) => keepForever);
+    return Promise.all(kept.map(async ({ id }) => (await send(`${path}/${id}?alt=media`)).text()));
+  }
+
   /** Deletes earlier versions, as Drive does by itself after 30 days. */
   async forgetEarlier(file: string): Promise<void> {
     const path = `${API}/files/${await this.#pick(file)}/revisions`;
@@ -279,7 +289,9 @@ export class RealDrive {
 
     const response = await send(url, init);
     // The answer to the announcement of an upload in parts is empty.
-    if (response.ok && request.method !== 'GET' && !response.headers.has('Location')) {
+    const isAnnouncement = response.headers.has('Location');
+    const isAboutVersion = url.pathname.includes('/revisions');
+    if (response.ok && request.method !== 'GET' && !isAnnouncement && !isAboutVersion) {
       this.#expect((await response.clone().json()) as { id: string; version: string });
     }
     if (fault === 'lose') throw new TypeError('Failed to fetch');

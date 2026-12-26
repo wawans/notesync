@@ -1,11 +1,12 @@
 import type { Library } from '../library/library.ts';
-import type { Attachment } from '../library/types.ts';
+import type { Attachment, Note } from '../library/types.ts';
 import { Downloads } from './downloads.ts';
 import {
   type Account,
   DriveClient,
   DriveError,
   OfflineError,
+  type Revision,
   SignedOutError,
   type TokenSource,
 } from './drive.ts';
@@ -79,6 +80,9 @@ export interface ControllerOptions {
 export class SyncController {
   readonly #library: Library;
   readonly #tokens: TokenSource;
+  /** Only for finding out whose Drive it is. */
+  readonly #anyDrive: DriveClient;
+  /** Refuses to do anything until that is known. */
   readonly #drive: DriveClient;
   readonly #engine: SyncEngine;
   readonly #downloads: Downloads;
@@ -112,7 +116,7 @@ export class SyncController {
     this.#onConflicts = onConflicts;
     this.#getSession = getSession ?? fetchSession;
     this.#tokens = tokens ?? new ServerTokens();
-    this.#drive = new DriveClient({ tokens: this.#tokens, fetcher });
+    this.#anyDrive = new DriveClient({ tokens: this.#tokens, fetcher });
     const checkedTokens: TokenSource = {
       get: async () => {
         const token = await this.#tokens.get();
@@ -121,11 +125,11 @@ export class SyncController {
       },
       invalidate: (token) => this.#tokens.invalidate(token),
     };
-    const drive = new DriveClient({ tokens: checkedTokens, fetcher });
-    this.#engine = new SyncEngine(library, drive, {
+    this.#drive = new DriveClient({ tokens: checkedTokens, fetcher });
+    this.#engine = new SyncEngine(library, this.#drive, {
       onProgress: (progress) => this.#set({ phase: 'syncing', progress }),
     });
-    this.#downloads = new Downloads(library, drive);
+    this.#downloads = new Downloads(library, this.#drive);
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -197,7 +201,31 @@ export class SyncController {
 
   /** What is in a file. Gets it from Drive if this device does not have it. */
   loadFile(file: Attachment): Promise<ArrayBuffer> {
-    return this.#downloads.load(file);
+    return this.#ask(() => this.#downloads.load(file));
+  }
+
+  /** What Drive remembers about a note. Rejects when Drive can't be asked right now. */
+  async revisions({ synced }: Note): Promise<Revision[]> {
+    const { phase } = this.#status;
+    if (!synced || phase === 'unavailable' || phase === 'disconnected') return [];
+    return this.#ask(() => this.#drive.revisions(synced.fileId));
+  }
+
+  /** What a note said at that time. */
+  async readRevision({ synced }: Note, revisionId: string): Promise<string> {
+    if (!synced) throw new Error('The note is not in Drive');
+    return this.#ask(() => this.#drive.downloadRevision(synced.fileId, revisionId));
+  }
+
+  /** For requests that someone is waiting for. Tokens are only checked while syncing. */
+  async #ask<T>(request: () => Promise<T>): Promise<T> {
+    try {
+      return await request();
+    } catch (error) {
+      if (!(error instanceof UncheckedTokenError) || !this.#isRunning) throw error;
+      await this.#run();
+      return request();
+    }
   }
 
   /** After the NoteSync folder was deleted in Drive: makes a new one from the notes here. */
@@ -388,7 +416,7 @@ export class SyncController {
   }
 
   async #checkAccount(token: string): Promise<boolean> {
-    const account = await this.#drive.account();
+    const account = await this.#anyDrive.account();
     const state = await this.#engine.readState();
     const belongsToOther = state !== null && state.accountId !== account.id;
     if (belongsToOther && this.#hasLinkedItems()) {

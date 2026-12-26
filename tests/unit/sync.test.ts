@@ -3,8 +3,9 @@ import { isItemDirty, SEED_REV } from '../../src/library/types.ts';
 import { OfflineError } from '../../src/sync/drive.ts';
 import { RootMissingError } from '../../src/sync/engine.ts';
 import type { Device } from '../support/device.ts';
+import type { FakeDrive } from '../support/fake-drive.ts';
 import { googleDocsFile } from '../support/google-docs.ts';
-import { test } from '../support/sync-test.ts';
+import { isReal, test } from '../support/sync-test.ts';
 
 /** Puts one note on both devices. */
 async function share(
@@ -402,6 +403,93 @@ describe('edits in Google Docs', () => {
     await phone.sync();
     await laptop.sync();
     expect(laptop.note('Plan').content).toBe('Milk Bread');
+  });
+});
+
+describe('earlier versions', () => {
+  const HOUR = 60 * 60_000;
+  const long = 'All my thoughts. '.repeat(30);
+
+  /** A note that was last changed some hours ago. */
+  async function writeBefore(device: Device, hours: number, content: string) {
+    const known = device.live().find(({ title }) => title === 'Plan');
+    const updatedAt = Date.now() - hours * HOUR;
+    if (known) device.library.setContent(known.id, content, updatedAt);
+    else device.library.createNote({ title: 'Plan', content, updatedAt });
+    await device.sync();
+  }
+
+  test('Drive keeps what was there before a break', async ({ drive, laptop, phone }) => {
+    await writeBefore(laptop, 3, 'one');
+    await writeBefore(laptop, 2, 'one two');
+    await phone.sync();
+    // A break is a break, no matter which device goes on after it.
+    await writeBefore(phone, 0, 'one two three');
+    await writeBefore(phone, 0, 'one two three four');
+    expect(await drive.keptVersions('Plan.md')).toEqual(['one', 'one two']);
+    expect((await drive.find('Plan.md')).content).toBe('one two three four');
+    // The mark is no news for anybody.
+    await laptop.sync();
+    drive.requests.length = 0;
+    await laptop.sync();
+    await phone.sync();
+    expect([...new Set(drive.requests.map(({ path }) => path))]).toEqual(['/drive/v3/changes']);
+  });
+
+  test('Drive keeps what is mostly gone', async ({ drive, laptop }) => {
+    await writeBefore(laptop, 0, long);
+    await writeBefore(laptop, 0, `${long} More.`);
+    await writeBefore(laptop, 0, 'Oh no');
+    expect(await drive.keptVersions('Plan.md')).toEqual([`${long} More.`]);
+  });
+
+  test('knows when each of them was written, and what it says', async ({
+    drive,
+    laptop,
+    phone,
+  }) => {
+    await writeBefore(laptop, 2, 'one\r\ntwo');
+    await writeBefore(laptop, 1, 'one\ntwo\nthree');
+    await phone.sync();
+    const { synced, updatedAt } = phone.note('Plan');
+    const fileId = synced?.fileId ?? '';
+    const [first, second] = await phone.client.revisions(fileId);
+    expect(first).toMatchObject({ isKept: true, author: null, size: 8 });
+    expect(second).toMatchObject({ isKept: false, author: null, size: 13, at: updatedAt });
+    expect((updatedAt - (first?.at ?? 0)) / HOUR).toBeCloseTo(1, 2);
+    expect(await phone.client.downloadRevision(fileId, first?.id ?? '')).toBe('one\ntwo');
+    expect(await drive.versions(fileId)).toHaveLength(2);
+  });
+
+  test('syncs all the same when Drive refuses to keep something', async ({ drive, laptop }) => {
+    await writeBefore(laptop, 2, 'one');
+    const refusal = laptop.failWhen(({ path }) => path.includes('/revisions/'), 403, 'forbidden');
+    laptop.library.setContent(laptop.note('Plan').id, 'one two');
+    const report = await laptop.sync();
+    refusal.stop();
+    expect(report.issues).toEqual([]);
+    expect(laptop.engine.hasPendingChanges()).toBe(false);
+    expect((await drive.find('Plan.md')).content).toBe('one two');
+    expect(await drive.keptVersions('Plan.md')).toEqual([]);
+  });
+
+  // It would take minutes to fill the real one.
+  test.skipIf(isReal)('makes room when Drive has no more', async ({ drive, laptop }) => {
+    (drive as FakeDrive).mostKept = 3;
+    for (const hours of [100, 60, 59, 20, 10]) await writeBefore(laptop, hours, `${hours}`);
+    await writeBefore(laptop, 0, 'now');
+    // The first one always stays, and of two that are close to each other only one.
+    expect(await drive.keptVersions('Plan.md')).toEqual(['100', '20', '10']);
+  });
+
+  test('this device keeps what a sync has replaced', async ({ laptop, phone }) => {
+    await share({ laptop, phone }, 'Plan', 'one');
+    phone.library.setContent(phone.note('Plan').id, 'two');
+    await phone.sync();
+    await laptop.sync();
+    const { id, content } = laptop.note('Plan');
+    expect(content).toBe('two');
+    expect((await laptop.library.versions(id)).map((version) => version.content)).toEqual(['one']);
   });
 });
 

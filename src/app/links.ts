@@ -16,7 +16,7 @@ import {
   wikiLinkAt,
 } from '@/markdown/links.ts';
 import { headingsOf, isCodeAt } from '@/markdown/render.ts';
-import { openDialog } from './dialogs.ts';
+import { closeDialog, openDialog } from './dialogs.ts';
 import { findTarget } from './media.ts';
 import { latestDate } from './notes.ts';
 import { currentRoute, navigate } from './route.ts';
@@ -105,6 +105,8 @@ export function onGoal(listener: () => void): () => void {
 
 /** Opens a note at a heading, or wherever it was left if there is no anchor. */
 export function openItem(id: Id, anchor = ''): void {
+  // The link may have been in there.
+  closeDialog();
   goal = anchor ? { id, anchor } : null;
   navigate({ view: currentRoute().view, itemId: id });
   for (const listener of goalListeners) listener();

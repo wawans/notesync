@@ -14,6 +14,7 @@ import { type Id, isAttachment } from '@/library/types.ts';
 import { DriveQuestions } from './DriveQuestions.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
 import { Button, cx, iconButtonClass, Modal, Question } from './ui.tsx';
+import { VersionsDialog } from './VersionsDialog.tsx';
 
 /* --------------------------------------------------------------- confirm */
 
@@ -245,10 +246,7 @@ function PictureDialog({ isOpen, id }: { isOpen: boolean; id: Id }) {
               type="button"
               aria-label="Go to the file"
               title="Go to the file"
-              onClick={() => {
-                closeDialog();
-                openItem(id);
-              }}
+              onClick={() => openItem(id)}
               className={iconButtonClass()}
             >
               <FileSymlink size={17} aria-hidden="true" />
@@ -389,6 +387,9 @@ export function Dialogs() {
         <RenameDialog key={shown.id} isOpen={isOpen} id={shown.id} />
       )}
       {shown?.type === 'picture' && <PictureDialog key={shown.id} isOpen={isOpen} id={shown.id} />}
+      {shown?.type === 'versions' && (
+        <VersionsDialog key={shown.id} isOpen={isOpen} id={shown.id} />
+      )}
       {shown?.type === 'confirm' && (
         <ConfirmDialog key={shown.title} isOpen={isOpen} state={shown} />
       )}

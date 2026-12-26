@@ -21,7 +21,16 @@ interface StoredFile {
   modifiedTime: string;
   appProperties: Record<string, string>;
   /** Everything that was ever in it, up to the current content. */
-  revisions: { id: string; content: Content }[];
+  revisions: StoredRevision[];
+}
+
+interface StoredRevision {
+  id: string;
+  content: Content;
+  modifiedTime: string;
+  keepForever: boolean;
+  /** Null for the person whose Drive it is. */
+  author: string | null;
 }
 
 /** A large file on its way to Drive. */
@@ -131,6 +140,8 @@ export class FakeDrive {
   readonly readOnly = new Set<string>();
   /** Large files that are on their way, by the ID in their address. */
   readonly uploads = new Map<string, Upload>();
+  /** The revisions of a file that can be kept forever. */
+  mostKept = 200;
   /** How many requests later something shows up that Drive does not do at once. */
   lag: () => number = () => 0;
 
@@ -187,8 +198,8 @@ export class FakeDrive {
     return file.explicitlyTrashed || (parent ? this.#isInTrash(parent) : false);
   }
 
-  write(file: string, content: Content): void {
-    this.#write(this.#pick(file), { content, modifiedTime: this.#now() });
+  write(file: string, content: Content, author: string | null = null): void {
+    this.#write(this.#pick(file), { content, modifiedTime: this.#now() }, author);
   }
 
   /** What was in a file from the first version on. */
@@ -196,10 +207,18 @@ export class FakeDrive {
     return this.#pick(id).revisions.map(({ content }) => textOf(content));
   }
 
+  /** The same, but only what Drive keeps for good. */
+  keptVersions(id: string): string[] {
+    const kept = this.#pick(id).revisions.filter(({ keepForever }) => keepForever);
+    return kept.map(({ content }) => textOf(content));
+  }
+
   /** What Drive does with earlier versions after 30 days. */
   forgetEarlier(file: string): void {
     const { revisions } = this.#pick(file);
-    revisions.splice(0, revisions.length - 1);
+    const [last] = revisions.splice(-1);
+    const kept = revisions.filter(({ keepForever }) => keepForever);
+    revisions.splice(0, revisions.length, ...kept, ...(last ? [last] : []));
   }
 
   rename(file: string, name: string): void {
@@ -326,7 +345,7 @@ export class FakeDrive {
       /^\/files\/([\w-]+)(\/revisions(?:\/(\w+))?)?$/.exec(path) ?? [];
     if (!id) throw new HttpError(404, 'notFound');
     const file = this.#file(id);
-    if (isEarlier && method === 'GET') return this.#revision(file, revisionId);
+    if (isEarlier) return this.#revision(method, file, revisionId, query, body);
     if (method === 'GET') return query.get('alt') === 'media' ? file.content : this.#resource(file);
     if (method === 'PATCH') {
       return this.#update(file, query, ...this.#body(headers, body, isUpload));
@@ -334,13 +353,40 @@ export class FakeDrive {
     throw new HttpError(405, 'methodNotAllowed');
   }
 
-  #revision({ revisions }: StoredFile, id: string | undefined): unknown {
-    if (!id) {
-      return { revisions: revisions.map((each) => ({ ...each, md5Checksum: md5(each.content) })) };
-    }
+  #revision(
+    method: string,
+    file: StoredFile,
+    id: string | undefined,
+    query: URLSearchParams,
+    body: Buffer,
+  ): unknown {
+    const { revisions } = file;
+    const resource = ({ content, author, ...revision }: StoredRevision) => ({
+      ...revision,
+      size: String(Buffer.from(content).length),
+      md5Checksum: md5(content),
+      lastModifyingUser: { displayName: author ?? 'Ada Lovelace', me: author === null },
+    });
+    if (!id) return { revisions: revisions.map(resource) };
     const revision = revisions.find((each) => each.id === id);
     if (!revision) throw new HttpError(404, 'notFound');
-    return revision.content;
+    if (method === 'GET')
+      return query.get('alt') === 'media' ? revision.content : resource(revision);
+    if (this.readOnly.has(file.id)) throw new HttpError(403, 'insufficientFilePermissions');
+    if (method === 'DELETE') {
+      if (revisions.length === 1) throw new HttpError(400, 'cannotDeleteOnlyRevision');
+      revisions.splice(revisions.indexOf(revision), 1);
+      this.#touch(file, {});
+      return new Response(null, { status: 204 });
+    }
+    const { keepForever } = JSON.parse(body.toString()) as { keepForever: boolean };
+    const kept = revisions.filter((each) => each.keepForever && each !== revision);
+    if (keepForever && kept.length >= this.mostKept) {
+      throw new HttpError(403, 'keptRevisionsLimitExceeded');
+    }
+    revision.keepForever = keepForever;
+    this.#touch(file, {});
+    return resource(revision);
   }
 
   #body(
@@ -507,6 +553,7 @@ export class FakeDrive {
       explicitlyTrashed: file.explicitlyTrashed,
       trashedTime: file.trashedTime ?? undefined,
       version: String(file.version),
+      headRevisionId: file.revisions.at(-1)?.id,
       size: file.content === null ? undefined : String(Buffer.from(file.content).length),
       md5Checksum: file.content === null ? undefined : md5(file.content),
       createdTime: file.createdTime,
@@ -554,10 +601,12 @@ export class FakeDrive {
   }
 
   /** New text gets a second version a moment later, without anyone doing anything. */
-  #write(file: StoredFile, patch: Partial<StoredFile>): void {
+  #write(file: StoredFile, patch: Partial<StoredFile>, author: string | null = null): void {
     this.#touch(file, patch);
-    if (file.content === null) return;
-    file.revisions.push({ id: randomBytes(12).toString('hex'), content: file.content });
+    const { content, modifiedTime } = file;
+    if (content === null) return;
+    const id = randomBytes(12).toString('hex');
+    file.revisions.push({ id, content, modifiedTime, keepForever: false, author });
     this.#later(() => this.files.has(file.id) && this.#touch(file, {}));
   }
 

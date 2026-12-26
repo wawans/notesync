@@ -230,6 +230,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
 const day = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
+const longDay = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long' });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' });
 
@@ -247,3 +248,13 @@ export function formatDate(at: number, now = Date.now()): string {
 }
 
 export const formatFullDate = (at: number): string => full.format(at);
+export const formatTime = (at: number): string => time.format(at);
+
+/** For headings over what happened on a day. */
+export function formatDay(at: number, now = Date.now()): string {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  if (at >= midnight) return 'Today';
+  if (at >= midnight - DAY) return 'Yesterday';
+  const isThisYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+  return (isThisYear ? longDay : date).format(at);
+}

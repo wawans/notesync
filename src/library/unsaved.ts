@@ -1,4 +1,5 @@
 import type { Attachment, Folder, Id, Note, SyncedText } from './types.ts';
+import type { Version } from './versions.ts';
 
 /** A record that IndexedDB doesn't have yet. */
 export interface Change<T> {
@@ -15,6 +16,7 @@ export interface Changes {
   /** Pages of an earlier version of the app did not have any. */
   files?: Change<Attachment>[];
   texts: [Id, SyncedText | null][];
+  versions?: Version[];
 }
 
 /**
