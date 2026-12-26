@@ -7,10 +7,13 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 const DOCUMENT = 'application/vnd.google-apps.document';
-/** Longer than the change log was ever seen to take. */
-const PATIENCE = 30_000;
-/** Google counts the requests of all tests together. */
 const LOOK_EVERY = 700;
+/** How often to look for a change. That is several times as long as the log usually takes. */
+const PATIENCE = 25;
+/** Together, the waits between them are longer than the minute that Google counts in. */
+const ATTEMPTS = 7;
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 let access: { token: string; expiresAt: number } | null = null;
 
@@ -29,15 +32,19 @@ async function accessToken(): Promise<string> {
   return access.token;
 }
 
+async function isBusy(response: Response): Promise<boolean> {
+  if (response.status === 429 || response.status >= 500) return true;
+  return response.status === 403 && /rateLimitExceeded/i.test(await response.clone().text());
+}
+
 /** Sends a request to Google. Waits and tries again when it is asked to slow down. */
 async function send(url: string | URL, init: RequestInit = {}): Promise<Response> {
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${await accessToken()}`);
     const response = await fetch(url, { ...init, headers });
-    const isBusy = response.status === 429 || response.status >= 500;
-    if (!isBusy || attempt >= 5) return response;
-    await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+    if (attempt === ATTEMPTS || !(await isBusy(response))) return response;
+    await wait(500 * 2 ** attempt);
   }
 }
 
@@ -50,6 +57,68 @@ async function ask<T>(url: string, method = 'GET', body?: object): Promise<T> {
   if (!response.ok) throw new Error(`${method} ${url}: ${await response.text()}`);
   return (response.status === 204 ? null : await response.json()) as T;
 }
+
+/**
+ * There is one change log for all of a Drive, so all tests read it together. Google allows only so
+ * many looks per minute, and there would be too many if every test had to look for itself.
+ */
+class ChangeLog {
+  /** The latest version of every file that was mentioned so far. Null: deleted. */
+  readonly #mentioned = new Map<string, bigint | null>();
+  #position = '';
+  #opening: Promise<void> | null = null;
+  #look: Promise<void> | null = null;
+
+  /** Notices everything that happens from now on. */
+  open(): Promise<void> {
+    this.#opening ??= ask<{ startPageToken: string }>(`${API}/changes/startPageToken`).then(
+      ({ startPageToken }) => {
+        this.#position = startPageToken;
+      },
+    );
+    return this.#opening;
+  }
+
+  mentions(id: string, version: bigint | null): boolean {
+    const mentioned = this.#mentioned.get(id);
+    if (mentioned === undefined) return false;
+    return mentioned === null || (version !== null && mentioned >= version);
+  }
+
+  /** Looks again, once for everyone who is waiting. */
+  look(): Promise<void> {
+    this.#look ??= this.#read().finally(() => {
+      this.#look = null;
+    });
+    return this.#look;
+  }
+
+  async #read(): Promise<void> {
+    await wait(LOOK_EVERY);
+    for (let isMore = true; isMore; ) {
+      const params = new URLSearchParams({
+        pageToken: this.#position,
+        spaces: 'drive',
+        pageSize: '1000',
+        fields: 'nextPageToken,newStartPageToken,changes(fileId,removed,file(version))',
+      });
+      const page = await ask<{
+        nextPageToken?: string;
+        newStartPageToken?: string;
+        changes: { fileId: string; removed: boolean; file?: { version: string } }[];
+      }>(`${API}/changes?${params}`);
+      for (const { fileId, removed, file } of page.changes) {
+        // Google has many servers, and some of them are behind the others.
+        const version = removed ? null : BigInt(file?.version ?? 0);
+        if (!this.mentions(fileId, version)) this.#mentioned.set(fileId, version);
+      }
+      this.#position = page.nextPageToken ?? page.newStartPageToken ?? this.#position;
+      isMore = page.nextPageToken !== undefined;
+    }
+  }
+}
+
+const changeLog = new ChangeLog();
 
 interface SeenFile {
   id: string;
@@ -81,24 +150,20 @@ export class RealDrive {
   readonly #touched = new Set<string>();
   /** The version of every file that was changed, until the change log mentions it. Null: deleted. */
   readonly #awaited = new Map<string, bigint | null>();
-  #position: string;
 
-  private constructor(rootId: string, position: string) {
+  private constructor(rootId: string) {
     this.rootId = rootId;
-    this.#position = position;
     this.root = { name: 'NoteSync', mark: `test-${randomUUID()}`, parentId: rootId };
   }
 
   static async open(): Promise<RealDrive> {
-    const { startPageToken } = await ask<{ startPageToken: string }>(
-      `${API}/changes/startPageToken`,
-    );
+    await changeLog.open();
     const { id } = await ask<{ id: string }>(`${API}/files?fields=id`, 'POST', {
       name: 'NoteSync check',
       mimeType: FOLDER,
       appProperties: { notesync: 'test' },
     });
-    return new RealDrive(id, startPageToken);
+    return new RealDrive(id);
   }
 
   async close(): Promise<void> {
@@ -112,36 +177,16 @@ export class RealDrive {
 
   /** Waits until the change log tells about everything that has happened so far. */
   async settled(): Promise<void> {
-    const deadline = Date.now() + PATIENCE;
-    while (this.#awaited.size > 0) {
-      await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY));
-      const params = new URLSearchParams({
-        pageToken: this.#position,
-        spaces: 'drive',
-        pageSize: '1000',
-        fields: 'nextPageToken,newStartPageToken,changes(fileId,removed,file(version))',
-      });
-      const page = await ask<{
-        nextPageToken?: string;
-        newStartPageToken?: string;
-        changes: { fileId: string; removed: boolean; file?: { version: string } }[];
-      }>(`${API}/changes?${params}`);
-      for (const { fileId, removed, file } of page.changes) {
-        const version = this.#awaited.get(fileId);
-        if (version === undefined) continue;
-        const isSeen =
-          version === null ? removed : removed || BigInt(file?.version ?? 0) >= version;
-        if (isSeen) this.#awaited.delete(fileId);
+    for (let looks = 0; looks < PATIENCE; looks++) {
+      for (const [id, version] of this.#awaited) {
+        if (changeLog.mentions(id, version)) this.#awaited.delete(id);
       }
-      if (page.nextPageToken) {
-        this.#position = page.nextPageToken;
-        continue;
-      }
-      this.#position = page.newStartPageToken ?? this.#position;
-      if (this.#awaited.size > 0 && Date.now() > deadline) {
-        throw new Error('The change log of Drive did not catch up');
-      }
+      if (this.#awaited.size === 0) return;
+      await changeLog.look();
     }
+    // Drive counts a new version even when a request changes nothing, such as when it restores a
+    // file that is not in the trash. The log never mentions those.
+    this.#awaited.clear();
   }
 
   // What a person can do in the Drive web interface. Files go by their ID or by their name.
