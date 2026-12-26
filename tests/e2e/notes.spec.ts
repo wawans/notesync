@@ -224,6 +224,18 @@ test('remembers the theme before anything is drawn', async ({ app }) => {
   await expect(app.page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
 
+test('stays in place, however long the list is', async ({ app }) => {
+  await app.page.setViewportSize({ width: 1200, height: 420 });
+  for (let i = 1; i <= 6; i++) await app.write(`Note ${i}`, 'some text');
+  // Browsers scroll to whatever gets the focus, even where nobody can scroll back.
+  const tooMuch = () =>
+    app.page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+  expect(await tooMuch()).toBe(0);
+  await app.list.last().click({ button: 'right' });
+  await expect(app.page.getByRole('menuitem', { name: 'Move to trash' })).toBeVisible();
+  await expect(app.page.getByPlaceholder('Search all notes')).toBeInViewport();
+});
+
 test('shows only the note, and always a way back to the lists', async ({ app }) => {
   await app.write('Focus', 'text');
   await app.page.keyboard.press('Control+\\');

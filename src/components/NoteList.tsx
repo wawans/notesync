@@ -499,11 +499,11 @@ export function NoteList({
           </ContextMenu.Root>
           {hasMore && <div ref={endRef} className="h-px" />}
           {found.length === 0 && <EmptyList view={view} query={query} />}
-          <p className="sr-only" aria-live="polite">
-            {query && `${found.length} found`}
-          </p>
         </div>
       </div>
+      <p className="sr-only" aria-live="polite">
+        {query && `${found.length} found`}
+      </p>
       <OnlyHereCard />
     </section>
   );

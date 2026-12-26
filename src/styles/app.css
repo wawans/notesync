@@ -106,6 +106,8 @@
     isolation: isolate;
     /* Set where the keyboard covers the page (see followKeyboard). */
     height: var(--app-height, 100%);
+    /* Whatever sticks out could be scrolled to, and nobody would find the way back. */
+    overflow: clip;
   }
 
   :focus-visible {
