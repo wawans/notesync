@@ -10,7 +10,9 @@ test.use({
 test('has a homepage that shows its own Markdown', async ({ page, server }) => {
   const problems: string[] = [];
   page.on('console', (message) => {
-    if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text());
+    const isProblem = message.type() === 'error' || message.type() === 'warning';
+    // Firefox finds a small mistake in one of the fonts, and shows it anyway.
+    if (isProblem && !message.text().includes('downloadable font')) problems.push(message.text());
   });
   await page.goto(server.url);
   await expect(page).toHaveTitle('NoteSync: Markdown notes in your own Google Drive');

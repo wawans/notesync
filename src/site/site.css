@@ -388,6 +388,7 @@ iframe.window {
 
 .pair {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.75rem clamp(2rem, 6vw, 5rem);
 
   @media (min-width: 52rem) {
@@ -585,11 +586,13 @@ table {
 
 .answers {
   display: grid;
+  /* Safari makes a column as wide as the longest word, and in Markdown that is an address. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.75rem clamp(2rem, 6vw, 5rem);
   margin-top: 1.5rem;
 
   @media (min-width: 52rem) {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   h3 {
