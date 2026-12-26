@@ -1183,9 +1183,23 @@ export class SyncEngine {
     }
     if (!remote) return false;
     // A large file still has the name and the folder of the time when its upload began.
-    if (isAttachment(item)) await this.#catchUp(item.id, remote);
-    else await this.#recordUpload(item, null, remote);
+    if (!isAttachment(item)) await this.#recordUpload(item, null, remote);
+    else if (!(await this.#catchUp(item.id, remote))) await this.#rescue(item.id, remote);
     return true;
+  }
+
+  /**
+   * If someone has deleted the folder since then, Drive puts the file in there all the same. Nobody
+   * would find it in a folder that is in the trash, so it goes to where it belongs by now.
+   */
+  async #rescue(id: Id, remote: RemoteFile): Promise<void> {
+    const from = remote.parentId ?? '';
+    const to = this.#parentFileId(this.#library.item(id)?.folderId ?? null);
+    if (!to || to === from) return;
+    const folder = await this.#drive.get(from);
+    if (folder && !folder.trashed) return;
+    const moved = await this.#drive.update(remote.id, { move: { from, to }, trashed: false });
+    await this.#catchUp(id, moved);
   }
 
   /**

@@ -277,6 +277,25 @@ describe('large files', () => {
     expect(laptop.engine.hasPendingChanges()).toBe(false);
   });
 
+  test('leave a folder that is deleted meanwhile', async ({ drive, laptop, phone }) => {
+    const folder = laptop.library.createFolder('Trip');
+    await laptop.sync();
+    const { id } = await laptop.addFile('Film.mp4', large, folder.id);
+    let parts = 0;
+    drive.fault = ({ method }) => (method === 'PUT' && ++parts > 1 ? 'drop' : null);
+    await expect(laptop.sync()).rejects.toThrow(OfflineError);
+    laptop.library.move(id, null);
+    laptop.library.deleteFolder(folder.id);
+
+    drive.fault = () => null;
+    await laptop.sync();
+    await laptop.sync();
+    await phone.sync();
+    expect(await drive.paths()).toEqual(['NoteSync/', 'NoteSync/Film.mp4']);
+    expect(phone.outline()).toEqual(laptop.outline());
+    expect(laptop.engine.hasPendingChanges()).toBe(false);
+  });
+
   test('arrive once, even when the last answer gets lost', async ({ drive, laptop, phone }) => {
     await laptop.sync();
     await laptop.addFile('Film.mp4', large);
