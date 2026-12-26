@@ -8,6 +8,7 @@ import { openDialog } from './app/dialogs.ts';
 import { PHONE, useMedia, WIDE } from './app/platform.ts';
 import { getPreferences, setPreferences, usePreferences } from './app/preferences.ts';
 import { currentRoute, navigate, useRoute } from './app/route.ts';
+import { Announcement } from './components/Announcement.tsx';
 import { Dialogs } from './components/Dialogs.tsx';
 import { NoteList } from './components/NoteList.tsx';
 import { NotePane, type PaneHandle } from './components/NotePane.tsx';
@@ -195,6 +196,7 @@ export function App() {
         mobileOffset={{ bottom: 64 }}
         className="print:hidden"
       />
+      <Announcement />
     </Tooltip.Provider>
   );
 }

@@ -12,6 +12,7 @@ import { describeFile } from '@/library/media.ts';
 import { cleanTitle, displayTitle, extensionOf } from '@/library/names.ts';
 import { type Id, isAttachment } from '@/library/types.ts';
 import { DriveQuestions } from './DriveQuestions.tsx';
+import { PlansDialog, PricesDialog } from './PlanDialogs.tsx';
 import { SettingsDialog } from './SettingsDialog.tsx';
 import { Button, cx, iconButtonClass, Modal, Question } from './ui.tsx';
 import { VersionsDialog } from './VersionsDialog.tsx';
@@ -380,6 +381,8 @@ export function Dialogs() {
     <>
       {shown?.type === 'settings' && <SettingsDialog isOpen={isOpen} />}
       {shown?.type === 'shortcuts' && <ShortcutsDialog isOpen={isOpen} />}
+      {shown?.type === 'plans' && <PlansDialog isOpen={isOpen} />}
+      {shown?.type === 'prices' && <PricesDialog isOpen={isOpen} />}
       {(shown?.type === 'move-item' || shown?.type === 'move-folder') && (
         <MoveDialog key={shown.id} isOpen={isOpen} state={shown} />
       )}

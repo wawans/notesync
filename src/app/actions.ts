@@ -25,6 +25,7 @@ import {
 import { startJob } from './job.ts';
 import { keepLinks, notesWithLinkTo, targetsOf } from './links.ts';
 import { titleFromContent } from './notes.ts';
+import { mayAddNote } from './plan.ts';
 import { getEditingMode, getPreferences, setPreferences } from './preferences.ts';
 import { currentRoute, navigate, sameView, type View } from './route.ts';
 import { getServices } from './services.ts';
@@ -55,6 +56,7 @@ export function takeFresh(id: Id): boolean {
 
 /** Creates the note where it will be visible: in the folder, with the tag, or pinned. */
 export function createNote(view: View = currentRoute().view): void {
+  if (!mayAddNote()) return;
   const { library } = getServices();
   const note = library.createNote({
     folderId: view.type === 'folder' && library.folders.has(view.id) ? view.id : null,
@@ -80,7 +82,7 @@ export function leaveNote(id: Id): void {
 export function duplicateNote(id: Id): void {
   const { library } = getServices();
   const note = library.notes.get(id);
-  if (!note) return;
+  if (!note || !mayAddNote()) return;
   const copy = library.createNote({
     title: `${displayTitle(note.title)} copy`,
     content: note.content,
@@ -465,7 +467,8 @@ export async function exportAll(): Promise<boolean> {
 export function saveNow(): void {
   const { sync } = getServices();
   const { phase } = sync.getSnapshot();
-  if (phase === 'unavailable' || phase === 'disconnected') {
+  if (phase === 'demo') toast('Nothing is kept in the demo.');
+  else if (phase === 'unavailable' || phase === 'disconnected') {
     toast('Everything is saved on this device already.');
   } else if (phase === 'signed-out' || phase === 'root-missing' || phase === 'other-account') {
     toast('Saved on this device, but not in Google Drive.', {

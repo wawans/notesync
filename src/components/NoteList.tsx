@@ -24,6 +24,7 @@ import {
   useState,
 } from 'react';
 import { addToLibrary, createNote, emptyTrash } from '@/app/actions.ts';
+import { isDemo } from '@/app/demo.ts';
 import { openDialog } from '@/app/dialogs.ts';
 import { allTargets } from '@/app/links.ts';
 import { thumbnailOf } from '@/app/media.ts';
@@ -45,6 +46,8 @@ import { describeFile, kindOf, type MediaKind } from '@/library/media.ts';
 import { displayTitle } from '@/library/names.ts';
 import { folderPath } from '@/library/places.ts';
 import { type Attachment, type Id, type Item, isAttachment, isItemDirty } from '@/library/types.ts';
+import { LOCAL_PHASES } from '@/sync/controller.ts';
+import { DemoCard } from './DemoCard.tsx';
 import { itemEntries } from './entries.ts';
 import { FileInput } from './FileInput.tsx';
 import { OnlyHereCard } from './OnlyHereCard.tsx';
@@ -350,7 +353,7 @@ export function NoteList({
     return () => observer.disconnect();
   }, [hasMore, limit]);
 
-  const isSyncing = phase !== 'unavailable' && phase !== 'disconnected' && phase !== 'starting';
+  const isSyncing = phase !== 'starting' && !LOCAL_PHASES.includes(phase);
   const isTrash = view.type === 'trash';
   const targetItem = target ? library.item(target) : undefined;
 
@@ -504,7 +507,7 @@ export function NoteList({
       <p className="sr-only" aria-live="polite">
         {query && `${found.length} found`}
       </p>
-      <OnlyHereCard />
+      {isDemo ? <DemoCard /> : <OnlyHereCard />}
     </section>
   );
 }

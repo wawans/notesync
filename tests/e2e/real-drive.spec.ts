@@ -59,7 +59,7 @@ const test = base.extend<Fixtures>({
       const url = new URL('/api/auth/', server.url).href;
       await context.addCookies([{ name: 'notesync_session', value, url, httpOnly: true }]);
       await context.addInitScript(stayInside, drive.root);
-      const device = new Device(await context.newPage(), server.url);
+      const device = new Device(await context.newPage(), `${server.url}/app`);
       await device.open();
       await device.synced();
       return device;

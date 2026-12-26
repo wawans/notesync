@@ -10,14 +10,16 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { disconnectDrive, exportAll, importFiles } from '@/app/actions.ts';
+import { isDemo } from '@/app/demo.ts';
 import { closeDialog, openDialog } from '@/app/dialogs.ts';
 import { installApp, isInstalled, useCanInstall } from '@/app/install.ts';
 import { formatDate } from '@/app/notes.ts';
 import { connectDrive, pickFiles } from '@/app/outside.ts';
+import { askForPlan, countNotes, isPaid, managePlan, usePlan } from '@/app/plan.ts';
 import { copyText } from '@/app/platform.ts';
 import { setPreferences, type Theme, usePreferences } from '@/app/preferences.ts';
 import { navigate } from '@/app/route.ts';
-import { getServices, useSync } from '@/app/services.ts';
+import { getServices, useLibrary, useSync } from '@/app/services.ts';
 import { displayTitle } from '@/library/names.ts';
 import { AccountQuestion, MissingFolderQuestion } from './DriveQuestions.tsx';
 import { Button, buttonClass, cx, Modal } from './ui.tsx';
@@ -119,11 +121,27 @@ function SetupHelp({ redirectUri }: { redirectUri: string }) {
   );
 }
 
+/** A demo has no server to talk to, and nobody should connect their Drive to it. */
+function DemoHelp() {
+  return (
+    <div className="space-y-3">
+      <p className="text-soft">
+        Nothing in this demo is kept. With your own notes, this is the place to connect Google
+        Drive. They are saved there as Markdown files then, and show up on all your devices.
+      </p>
+      <a href="/app" target="_top" className={buttonClass('primary')}>
+        Start with your own notes
+      </a>
+    </div>
+  );
+}
+
 function DriveSection() {
   const status = useSync();
   const { sync } = getServices();
   const { phase, email, rootId, lastSyncedAt, message, issues, redirectUri } = status;
 
+  if (phase === 'demo') return <DemoHelp />;
   if (phase === 'unavailable') return <SetupHelp redirectUri={redirectUri} />;
   if (phase === 'starting') return <p className="text-soft">Checking…</p>;
   if (phase === 'disconnected') {
@@ -235,6 +253,60 @@ function DriveSection() {
   );
 }
 
+const planDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
+
+/** Only where NoteSync is sold. */
+function PlanSection() {
+  useLibrary();
+  const { offers, plan } = usePlan();
+  const [isBusy, setIsBusy] = useState(false);
+  const manage = () => {
+    setIsBusy(true);
+    void managePlan().finally(() => setIsBusy(false));
+  };
+  if (plan?.type === 'once') {
+    return (
+      <div className="space-y-3">
+        <p className="text-soft">As many notes as you like. You have bought it for good.</p>
+        <Button disabled={isBusy} onClick={manage}>
+          <ExternalLink size={14} aria-hidden="true" />
+          Show the invoice
+        </Button>
+      </div>
+    );
+  }
+  if (plan?.type === 'yearly') {
+    const until = planDate.format(new Date(plan.until));
+    return (
+      <div className="space-y-3">
+        <p className="text-soft">
+          As many notes as you like.{' '}
+          {plan.isEnding ? `Your plan ends on ${until}.` : `Your plan renews on ${until}.`}
+        </p>
+        {plan.isPastDue && (
+          <p className="rounded-md bg-red-wash px-3 py-2">
+            The last payment did not work. Please check your card, or your plan ends soon.
+          </p>
+        )}
+        <Button disabled={isBusy} onClick={manage}>
+          <ExternalLink size={14} aria-hidden="true" />
+          {plan.isEnding ? 'Invoices, or renew it' : 'Invoices, card, or cancel'}
+        </Button>
+      </div>
+    );
+  }
+  if (!offers) return null;
+  return (
+    <div className="space-y-3">
+      <p className="text-soft">
+        The free plan. You have {countNotes().toLocaleString()} of{' '}
+        {offers.freeNotes.toLocaleString()} notes.
+      </p>
+      <Button onClick={() => openDialog({ type: 'plans' })}>Get more room…</Button>
+    </div>
+  );
+}
+
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'system', label: 'Like the system' },
   { value: 'light', label: 'Light' },
@@ -314,6 +386,49 @@ function FilesSection() {
   );
 }
 
+const linkClass = 'underline underline-offset-2 hover:text-ink';
+
+/** The licence of NoteSync demands that everyone who uses it can get the source code. */
+function FinePrint() {
+  const { hasSite } = useSync();
+  return (
+    <p className="basis-full pt-1 text-[0.8125rem] text-faint">
+      NoteSync {__APP__.version} is free software under the{' '}
+      <a
+        href={`${__APP__.repository}/blob/main/LICENSE`}
+        target="_blank"
+        rel="noreferrer"
+        className={linkClass}
+      >
+        AGPL
+      </a>
+      . Here are its{' '}
+      <a href={__APP__.repository} target="_blank" rel="noreferrer" className={linkClass}>
+        source code
+      </a>{' '}
+      and the{' '}
+      <a href="/licenses.txt" target="_blank" rel="noreferrer" className={linkClass}>
+        licences of what it is built with
+      </a>
+      .
+      {hasSite && (
+        <>
+          {' '}
+          Read the{' '}
+          <a href="/privacy" target="_blank" rel="noreferrer" className={linkClass}>
+            privacy policy
+          </a>{' '}
+          and the{' '}
+          <a href="/terms" target="_blank" rel="noreferrer" className={linkClass}>
+            terms
+          </a>
+          .
+        </>
+      )}
+    </p>
+  );
+}
+
 function AppSection() {
   const canInstall = useCanInstall();
   return (
@@ -331,17 +446,41 @@ function AppSection() {
           Installing and working offline need an address that starts with https://.
         </p>
       )}
+      <FinePrint />
     </div>
   );
 }
 
 export function SettingsDialog({ isOpen }: { isOpen: boolean }) {
+  const plan = usePlan();
+  useEffect(() => {
+    // Someone who looks this up wants to know how it is now.
+    if (!isDemo) askForPlan().catch(() => {});
+  }, []);
   return (
     <Modal isOpen={isOpen} onClose={closeDialog} title="Settings" className="max-w-xl">
       <div className="min-h-0 overflow-y-auto pb-2">
         <Section title="Google Drive">
           <DriveSection />
         </Section>
+        {!isDemo && (plan.offers || isPaid(plan)) && (
+          <Section title="Plan">
+            <PlanSection />
+          </Section>
+        )}
+        {!isDemo && plan.isAdmin && (
+          <Section title="Prices">
+            <div className="space-y-3">
+              <p className="text-soft">
+                You run this copy of NoteSync, so only you see this.{' '}
+                {plan.offers
+                  ? 'Here you change what it costs.'
+                  : 'Nothing is for sale yet, and nobody has a limit.'}
+              </p>
+              <Button onClick={() => openDialog({ type: 'prices' })}>Set the prices…</Button>
+            </div>
+          </Section>
+        )}
         <Section title="Appearance">
           <AppearanceSection />
         </Section>

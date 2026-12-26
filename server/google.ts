@@ -1,5 +1,7 @@
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const ACCOUNT_URL =
+  'https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress)';
 
 /**
  * Per-file access: NoteSync can only see files it created or that the user has picked for it. This
@@ -19,6 +21,13 @@ export interface TokenSet {
   expiresIn: number;
   refreshToken: string | null;
   scopes: string[];
+}
+
+export interface Account {
+  /** Stays the same for as long as the account exists. */
+  id: string;
+  /** Empty if Google does not tell, which it does not rule out. */
+  email: string;
 }
 
 /** Google rejected the code or refresh token: the user has to go through consent again. */
@@ -126,4 +135,22 @@ export function refreshAccessToken(
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
   });
+}
+
+/** Finds out whose Drive it is. Google tells this to everyone who may use the Drive at all. */
+export async function fetchAccount(fetcher: typeof fetch, accessToken: string): Promise<Account> {
+  let response: Response;
+  try {
+    response = await fetcher(ACCOUNT_URL, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (cause) {
+    throw new GoogleUnavailable('Could not reach Google', { cause });
+  }
+  if (!response.ok) throw new GoogleUnavailable(`Google Drive answered with ${response.status}`);
+  const { user } = (await response.json()) as {
+    user: { permissionId: string; emailAddress?: string };
+  };
+  return { id: user.permissionId, email: user.emailAddress ?? '' };
 }

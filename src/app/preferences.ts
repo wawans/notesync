@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isDemo } from './demo.ts';
 
 export type ViewMode = 'visual' | 'markdown' | 'split' | 'preview';
 export type Theme = 'system' | 'light' | 'dark';
@@ -13,6 +14,8 @@ export interface Preferences {
   closedFolders: readonly string[];
   /** When to warn again about notes that are only in this browser. Zero if that never happened. */
   remindAt: number;
+  /** The last thing that whoever runs this copy had to say, once it was read. */
+  closedAnnouncement: string;
 }
 
 /** Also read by public/theme.js, which runs before anything else. */
@@ -25,6 +28,7 @@ const DEFAULTS: Preferences = {
   showPanels: true,
   closedFolders: [],
   remindAt: 0,
+  closedAnnouncement: '',
 };
 
 const ALLOWED = {
@@ -48,6 +52,9 @@ export function readPreferences(stored: string | null): Preferences {
       preferences.closedFolders = found.closedFolders.filter((id) => typeof id === 'string');
     }
     if (typeof found.remindAt === 'number') preferences.remindAt = found.remindAt;
+    if (typeof found.closedAnnouncement === 'string') {
+      preferences.closedAnnouncement = found.closedAnnouncement;
+    }
   } catch {
     // Broken settings are not worth an error message.
   }
@@ -56,7 +63,9 @@ export function readPreferences(stored: string | null): Preferences {
 
 function load(): Preferences {
   try {
-    return readPreferences(window.localStorage.getItem(KEY));
+    const stored = readPreferences(window.localStorage.getItem(KEY));
+    // The demo looks the same to everyone, apart from the colors of the page around it.
+    return isDemo ? { ...DEFAULTS, theme: stored.theme } : stored;
   } catch {
     return DEFAULTS;
   }
@@ -75,7 +84,7 @@ function emit(next: Preferences): void {
 
 // Other tabs follow, except for what is about the note they show.
 window.addEventListener('storage', (event) => {
-  if (event.key !== KEY) return;
+  if (event.key !== KEY || isDemo) return;
   const { mode, showPanels } = current;
   emit({ ...readPreferences(event.newValue), mode, showPanels });
 });
@@ -86,6 +95,7 @@ export const getEditingMode = (): ViewMode => editingMode;
 
 export function setPreferences(patch: Partial<Preferences>): void {
   emit({ ...current, ...patch });
+  if (isDemo) return;
   try {
     window.localStorage.setItem(KEY, JSON.stringify(current));
   } catch {

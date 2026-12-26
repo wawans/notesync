@@ -79,7 +79,7 @@ describe('signing in', () => {
 
   test('exchanges the code and keeps the refresh token out of reach of scripts', async () => {
     const { response, jar } = await signIn();
-    expect(response.headers.get('location')).toBe('/?drive=connected');
+    expect(response.headers.get('location')).toBe('/app?drive=connected');
     expect(lastForm()).toMatchObject({
       grant_type: 'authorization_code',
       code: 'abc',
@@ -97,6 +97,8 @@ describe('signing in', () => {
       configured: true,
       connected: true,
       redirectUri: `${ORIGIN}/api/auth/callback`,
+      hasSite: false,
+      announcement: null,
     });
   });
 
@@ -117,21 +119,21 @@ describe('signing in', () => {
   ])('refuses a callback with %s', async (_name, callback) => {
     const { jar, state } = await startLogin();
     const response = await callback(jar, state ?? '');
-    expect(response.headers.get('location')).toBe('/?drive=expired');
+    expect(response.headers.get('location')).toBe('/app?drive=expired');
     expect(google).not.toHaveBeenCalled();
   });
 
   test('reports that the user said no', async () => {
     const { jar, state } = await startLogin();
     const response = await send(`/api/auth/callback?error=access_denied&state=${state}`, jar);
-    expect(response.headers.get('location')).toBe('/?drive=denied');
+    expect(response.headers.get('location')).toBe('/app?drive=denied');
   });
 
   test('reports missing Drive permission and does not sign in', async () => {
     const { jar, state } = await startLogin();
     answer({ access_token: 'at', expires_in: 1, refresh_token: 'rt', scope: 'openid' });
     const response = await send(`/api/auth/callback?code=abc&state=${state}`, jar);
-    expect(response.headers.get('location')).toBe('/?drive=no-access');
+    expect(response.headers.get('location')).toBe('/app?drive=no-access');
     expect(cookies(response, jar)).toEqual({});
   });
 
@@ -139,7 +141,7 @@ describe('signing in', () => {
     const { jar, state } = await startLogin();
     answer({ error: 'invalid_client', error_description: 'Unauthorized' }, 401);
     const response = await send(`/api/auth/callback?code=abc&state=${state}`, jar);
-    expect(response.headers.get('location')).toBe('/?drive=failed');
+    expect(response.headers.get('location')).toBe('/app?drive=failed');
   });
 });
 
@@ -172,7 +174,7 @@ describe('picking files', () => {
       `/api/auth/callback?state=${state}&picked_file_ids=1aB-c%2C2d_E&code=abc&scope=${DRIVE_SCOPE}`,
       jar,
     );
-    expect(response.headers.get('location')).toBe('/?drive=picked#files=1aB-c,2d_E');
+    expect(response.headers.get('location')).toBe('/app?drive=picked#files=1aB-c,2d_E');
     expect(lastForm()).toMatchObject({ grant_type: 'authorization_code', code: 'abc' });
     expect(cookies(response, jar)).toEqual(before);
   });
@@ -185,7 +187,7 @@ describe('picking files', () => {
       `/api/auth/callback?state=${state}&picked_file_ids=1a&code=abc`,
       jar,
     );
-    expect(response.headers.get('location')).toBe('/?drive=picked#files=1a');
+    expect(response.headers.get('location')).toBe('/app?drive=picked#files=1a');
     expect(Object.keys(cookies(response, jar))).toEqual(['notesync_session']);
   });
 
@@ -200,14 +202,14 @@ describe('picking files', () => {
     const { jar, state } = await pick(before);
     answer({ access_token: 'at-2', expires_in: 3599, scope: DRIVE_SCOPE });
     const response = await send(`/api/auth/callback?state=${state}&${query}`, jar);
-    expect(response.headers.get('location')).toBe(`/?drive=${result}`);
+    expect(response.headers.get('location')).toBe(`/app?drive=${result}`);
     expect(cookies(response, jar)).toEqual(before);
   });
 
   test('takes no files from a link that somebody else has made', async () => {
     const { jar } = await signIn();
     const response = await send('/api/auth/callback?state=pick-1&picked_file_ids=1a&code=a', jar);
-    expect(response.headers.get('location')).toBe('/?drive=expired');
+    expect(response.headers.get('location')).toBe('/app?drive=expired');
   });
 });
 
@@ -278,12 +280,14 @@ describe('without Google credentials', () => {
       configured: false,
       connected: false,
       redirectUri: 'https://notes.home.arpa/api/auth/callback',
+      hasSite: false,
+      announcement: null,
     });
   });
 
   test.each(['login', 'pick'])('does not send anyone to Google (%s)', async (way) => {
     const response = await plain.request(`/api/auth/${way}`);
-    expect(response.headers.get('location')).toBe('/?drive=failed');
+    expect(response.headers.get('location')).toBe('/app?drive=failed');
   });
 });
 
@@ -304,12 +308,19 @@ describe('static files', () => {
   afterAll(() => rm(base, { recursive: true }));
 
   test('come with a strict content security policy', async () => {
-    const response = await site.request('/');
+    const response = await site.request('/app');
     expect(await response.text()).toContain('NoteSync');
     const policy = response.headers.get('content-security-policy') ?? '';
     expect(policy).toContain("script-src 'self';");
     expect(policy).toContain("connect-src 'self' https://www.googleapis.com");
+    expect(policy).toContain("frame-ancestors 'none'");
     expect(response.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  test('can be shown inside of other pages only as a demo, and only on the same website', async () => {
+    const demo = await site.request('/demo');
+    expect(await demo.text()).toContain('NoteSync');
+    expect(demo.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
   });
 
   test('are cached forever only when their name contains a hash', async () => {
@@ -333,8 +344,19 @@ describe('static files', () => {
 });
 
 describe('configuration', () => {
-  test.each([
+  const site = { OPERATOR_NAME: 'Example', OPERATOR_EMAIL: 'hello@example.com' };
+  const sales = { POLAR_TOKEN: 'polar_oat_1', ADMIN_EMAIL: 'boss@example.com' };
+  const client = { GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' };
+
+  test.each<[Parameters<typeof loadConfig>[0], RegExp]>([
     [{ GOOGLE_CLIENT_ID: 'only-id' }, /GOOGLE_CLIENT_SECRET is missing/],
+    [{ OPERATOR_NAME: 'Example' }, /OPERATOR_EMAIL is missing/],
+    [{ ...site, OPERATOR_EMAIL: 'hello' }, /OPERATOR_EMAIL must be an e-mail address/],
+    [{ ...client, ...site, POLAR_TOKEN: 'polar_oat_1' }, /ADMIN_EMAIL is missing/],
+    [{ ...client, ...site, ...sales, ADMIN_EMAIL: 'me' }, /ADMIN_EMAIL must be an e-mail/],
+    [{ ...client, ...site, ...sales, POLAR_SANDBOX: 'yes' }, /POLAR_SANDBOX must be true or false/],
+    [{ ...site, ...sales }, /needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET/],
+    [{ ...client, ...sales }, /needs OPERATOR_NAME and OPERATOR_EMAIL/],
     [{ PORT: 'http' }, /PORT must be a number/],
     [{ PUBLIC_URL: 'notes.example.com' }, /not a valid URL/],
     [{ PUBLIC_URL: 'https://example.com/notes' }, /its own \(sub\)domain/],
@@ -348,7 +370,25 @@ describe('configuration', () => {
       google: null,
       publicUrl: 'https://a.example',
       port: 8080,
+      operator: null,
+      sales: null,
     });
+  });
+
+  test('sells for real money unless told otherwise', () => {
+    const env = { ...client, ...site, ...sales };
+    expect(loadConfig(env).sales).toEqual({
+      polarToken: 'polar_oat_1',
+      adminEmail: 'boss@example.com',
+      isTest: false,
+    });
+    expect(loadConfig({ ...env, POLAR_SANDBOX: 'true' }).sales?.isTest).toBe(true);
+  });
+
+  test('never repeats a secret in what it complains about', () => {
+    for (const env of [{ POLAR_TOKEN: 'top-secret' }, { GOOGLE_CLIENT_SECRET: 'top-secret' }]) {
+      expect(() => loadConfig(env)).toThrow(/^(?!.*top-secret)/);
+    }
   });
 });
 

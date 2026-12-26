@@ -447,10 +447,19 @@ export class DriveClient {
     return pages.flat();
   }
 
-  /** All files that stay where they are, trashed ones included. */
-  listOutside(): Promise<RemoteFile[]> {
+  /**
+   * All files that stay where they are, trashed ones included. Drive searches the marks only of what
+   * someone owns, but shows them on everything. So it has to list what belongs to other people. That
+   * is not much: NoteSync only sees what was picked for it.
+   */
+  async listOutside(): Promise<RemoteFile[]> {
     const { outside } = marksFor(this.accountId);
-    return this.#search(`appProperties has { key='${outside}' and value='${this.root.mark}' }`);
+    const [own, shared] = await Promise.all([
+      this.#search(`appProperties has { key='${outside}' and value='${this.root.mark}' }`),
+      this.#search("not 'me' in owners"),
+    ]);
+    const files = [...own, ...shared].filter(({ isOutside }) => isOutside);
+    return [...new Map(files.map((file) => [file.id, file])).values()];
   }
 
   /** Null when the file no longer exists or this app may no longer see it. */

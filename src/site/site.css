@@ -1,0 +1,793 @@
+/*
+ * The public pages look like a finished note in the app: number signs hang out into the margin, and
+ * everything that is Markdown syntax is written in pencil blue. With the switch at the top, the
+ * page shows its own Markdown.
+ */
+@import '../styles/tokens.css';
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+:root {
+  --gutter: clamp(1.25rem, 6vw, 5rem);
+  --mark-font: 400 1em / 1 var(--source);
+}
+
+html {
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem / 1.62 var(--sans);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  overflow-wrap: break-word;
+}
+
+:focus-visible {
+  outline: 2px solid var(--pencil);
+  outline-offset: 2px;
+  border-radius: 0.2rem;
+}
+
+::selection {
+  background: var(--wash-strong);
+}
+
+h1,
+h2,
+h3 {
+  position: relative;
+  margin: 0;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+  line-height: 1.2;
+  text-wrap: balance;
+  scroll-margin-top: 1.5rem;
+}
+
+p,
+ul,
+figure,
+blockquote,
+pre {
+  margin: 0;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+p + p,
+p + ul,
+ul + p {
+  margin-top: 0.85em;
+}
+
+a {
+  color: var(--pencil);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+strong {
+  font-weight: 650;
+}
+
+code {
+  border-radius: 0.25em;
+  background: var(--code);
+  padding: 0.1em 0.3em;
+  font: 0.875em var(--mono);
+}
+
+ul {
+  list-style: none;
+  padding: 0;
+}
+
+li {
+  position: relative;
+  padding-left: 1.4em;
+
+  & + & {
+    margin-top: 0.5em;
+  }
+
+  &::before {
+    content: '- ' / '';
+    position: absolute;
+    left: 0;
+    color: var(--mark);
+    font-family: var(--source);
+  }
+}
+
+.small {
+  color: var(--ink-soft);
+  font-size: 0.9375rem;
+}
+
+.logo {
+  width: 1.3em;
+  height: 1.3em;
+  color: var(--pencil);
+}
+
+.unseen,
+.skip:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip:focus {
+  position: absolute;
+  z-index: 1;
+  top: 0.75rem;
+  left: 0.75rem;
+  background: var(--paper);
+  padding: 0.5rem 0.75rem;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.45rem;
+  background: var(--paper);
+  padding: 0 0.95rem;
+  color: var(--ink);
+  font-size: 0.9375rem;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+
+  &:hover {
+    background: linear-gradient(var(--wash), var(--wash)) var(--paper);
+  }
+}
+
+.button.primary {
+  min-height: 2.9rem;
+  border-color: transparent;
+  background: var(--pencil);
+  padding: 0 1.35rem;
+  color: var(--paper);
+  font-size: 1.0625rem;
+
+  &:hover {
+    background: color-mix(in oklab, var(--pencil), var(--ink) 14%);
+  }
+}
+
+/* ------------------------------------------------------------- top and bottom */
+
+.bar,
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 2rem;
+  max-width: 80rem;
+  margin-inline: auto;
+  padding: 0.85rem clamp(1.25rem, 3vw, 2.5rem);
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+  }
+
+  nav a:not(.button) {
+    color: var(--ink-soft);
+    font-size: 0.9375rem;
+    text-decoration: none;
+
+    &:hover {
+      color: var(--ink);
+      text-decoration: underline;
+    }
+  }
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ink);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.announcement {
+  border-block: 1px solid var(--line);
+  background: linear-gradient(var(--wash), var(--wash)) var(--paper);
+
+  p {
+    max-width: 52rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+.foot {
+  align-items: start;
+  border-top: 1px solid var(--line);
+  padding-block: 1.75rem 3rem;
+  color: var(--ink-soft);
+  font-size: 0.9375rem;
+}
+
+@media (max-width: 30rem) {
+  .bar {
+    column-gap: 0.75rem;
+
+    nav {
+      column-gap: 0.9rem;
+    }
+    .button {
+      padding-inline: 0.7rem;
+    }
+    nav a:not(.button),
+    .button {
+      font-size: 0.875rem;
+    }
+    /* It is at the bottom of the page as well. */
+    .wide-only {
+      display: none;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ homepage */
+
+main > section {
+  max-width: 74rem;
+  margin-inline: auto;
+  padding: clamp(2rem, 4vw, 3rem) var(--gutter);
+}
+
+main > .hero {
+  padding-block: clamp(2.5rem, 7vw, 5.5rem) clamp(2.25rem, 5vw, 3.5rem);
+
+  h1 {
+    max-width: 15em;
+    font-size: clamp(2.25rem, 5.2vw, 3.9rem);
+    font-weight: 660;
+    letter-spacing: -0.034em;
+    line-height: 1.07;
+  }
+
+  h1 .logo {
+    width: 0.92em;
+    height: 0.92em;
+    margin-right: 0.16em;
+    vertical-align: -0.1em;
+  }
+}
+
+.lead {
+  max-width: 38em;
+  margin-top: 1.1em;
+  color: var(--ink-soft);
+  font-size: clamp(1.125rem, 1.7vw, 1.3125rem);
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  margin-top: 1.75rem;
+}
+
+.switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  width: fit-content;
+  margin: 2.5rem 0 0;
+  border: 0;
+  padding: 0;
+  font-size: 0.9375rem;
+
+  legend {
+    float: left;
+    padding: 0 0.85rem 0 0;
+    color: var(--ink-soft);
+  }
+
+  label {
+    background: var(--desk);
+    padding: 0.15rem;
+
+    &:first-of-type {
+      border-radius: 0.6rem 0 0 0.6rem;
+    }
+    &:last-of-type {
+      border-radius: 0 0.6rem 0.6rem 0;
+    }
+  }
+
+  input {
+    position: absolute;
+    opacity: 0;
+  }
+
+  span {
+    display: block;
+    border-radius: 0.45rem;
+    padding: 0.2rem 0.75rem;
+    color: var(--ink-soft);
+    font-weight: 550;
+    cursor: default;
+  }
+
+  label:hover span {
+    color: var(--ink);
+  }
+
+  input:checked + span {
+    background: var(--paper);
+    box-shadow: 0 0 0 1px var(--line-strong);
+    color: var(--pencil);
+  }
+
+  input:focus-visible + span {
+    outline: 2px solid var(--pencil);
+    outline-offset: 1px;
+  }
+}
+
+main > .stage {
+  max-width: none;
+  background: var(--desk);
+  padding: clamp(1.25rem, 3.5vw, 2.75rem);
+}
+
+.window {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(75rem, 100%);
+  aspect-ratio: 1200 / 740;
+  margin-inline: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--paper) url('./demo-light.webp') top left / cover;
+  box-shadow:
+    0 1px 2px var(--shadow),
+    0 18px 50px -18px var(--shadow);
+
+  .button {
+    box-shadow: 0 6px 24px var(--shadow);
+  }
+}
+
+[data-theme='dark'] .window {
+  background-image: url('./demo-dark.webp');
+}
+
+/* The whole picture would be too small to read. This is the note alone. */
+@media (max-width: 40rem) {
+  a.window {
+    align-items: end;
+    aspect-ratio: 692 / 740;
+    padding-bottom: 1.5rem;
+    background-size: 173.4% auto;
+    background-position: top right;
+  }
+}
+
+iframe.window {
+  background: var(--desk);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem clamp(2rem, 6vw, 5rem);
+
+  @media (min-width: 52rem) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    align-items: center;
+  }
+}
+
+section h2 {
+  margin-bottom: 0.65em;
+  font-size: clamp(1.5rem, 2.6vw, 1.9rem);
+}
+
+/* The app does the same with the headings of a note. */
+@media (min-width: 40rem) {
+  section h2::before,
+  .text h2::before {
+    content: '##' / '';
+    position: absolute;
+    right: calc(100% + 0.5em);
+    bottom: 0.25em;
+    color: var(--mark);
+    font: var(--mark-font);
+    font-size: 0.72em;
+    letter-spacing: 0;
+  }
+
+  main > .hero h1 .logo {
+    position: absolute;
+    top: 0.1em;
+    right: calc(100% + 0.1em);
+    margin: 0;
+  }
+}
+
+/* ----------------------------------------------------------------- specimens */
+
+.specimen {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--tray);
+
+  pre {
+    overflow-x: auto;
+    padding: 1.2rem 1.4rem;
+    font: 0.9375rem / 1.75 var(--source);
+
+    @media (max-width: 30rem) {
+      padding-inline: 1.1rem;
+      font-size: 0.8125rem;
+    }
+
+    b {
+      /* The marks in the app have a plain background, which leaves them enough contrast. */
+      color: var(--pencil);
+      font-weight: 400;
+    }
+
+    strong {
+      font-weight: 700;
+    }
+  }
+
+  figcaption {
+    border-top: 1px solid var(--line);
+    padding: 0.6rem 1.4rem;
+    color: var(--ink-soft);
+    font-size: 0.875rem;
+
+    @media (max-width: 30rem) {
+      padding-inline: 1.1rem;
+    }
+  }
+
+  blockquote {
+    margin: 1.4rem;
+    border-left: 3px solid var(--mark);
+    padding-left: 1.1rem;
+    font-size: 1.1875rem;
+    line-height: 1.45;
+  }
+}
+
+.finished {
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  padding: 1.1rem 1.4rem 1.25rem;
+
+  @media (max-width: 30rem) {
+    padding-inline: 1.1rem;
+  }
+
+  p + p {
+    margin-top: 0.35em;
+  }
+}
+
+.like-h2 {
+  font-size: 1.3rem;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+}
+
+.like-link {
+  color: var(--pencil);
+  text-decoration: underline 1px;
+  text-underline-offset: 0.18em;
+}
+
+.box {
+  display: inline-block;
+  width: 1.05em;
+  height: 1.05em;
+  margin-right: 0.55em;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.25em;
+  vertical-align: -0.16em;
+
+  &.done {
+    border-color: var(--pencil);
+    background:
+      var(--pencil)
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.8 8.4 2.8 2.8 5.6-6'/%3E%3C/svg%3E")
+      center / contain;
+  }
+}
+
+.merge {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+
+  pre:last-child {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+  }
+
+  pre:nth-child(2) {
+    border-left: 1px solid var(--line);
+  }
+
+  span {
+    color: var(--ink-soft);
+    font: 0.875rem var(--sans);
+  }
+
+  mark {
+    border-radius: 0.2em;
+    background: var(--wash-strong);
+    padding: 0.1em 0.25em;
+    margin-inline: -0.25em;
+    color: inherit;
+
+    /* The background takes away some of the contrast. */
+    b {
+      color: color-mix(in oklab, var(--pencil), var(--ink) 35%);
+    }
+  }
+}
+
+/* ------------------------------------------------------------ prices, answers */
+
+table {
+  width: 100%;
+  margin-block: 1.5rem 1rem;
+  border-collapse: collapse;
+  text-align: left;
+
+  th,
+  td {
+    border-bottom: 1px solid var(--line);
+    padding: 0.8rem 1.25rem 0.8rem 0;
+    vertical-align: baseline;
+
+    &:last-child {
+      padding-right: 0;
+    }
+  }
+
+  thead :is(th, td) {
+    border-bottom-color: var(--line-strong);
+  }
+
+  thead th {
+    font-size: 1.1875rem;
+    font-weight: 650;
+  }
+
+  tbody th {
+    color: var(--ink-soft);
+    font-weight: 400;
+  }
+
+  td strong {
+    color: var(--pencil);
+    font-size: 1.1875rem;
+  }
+}
+
+.answers {
+  display: grid;
+  /* Safari makes a column as wide as the longest word, and in Markdown that is an address. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem clamp(2rem, 6vw, 5rem);
+  margin-top: 1.5rem;
+
+  @media (min-width: 52rem) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  h3 {
+    margin-bottom: 0.35em;
+    font-size: 1.125rem;
+    letter-spacing: -0.008em;
+  }
+}
+
+main > .last {
+  padding-bottom: clamp(3.5rem, 8vw, 6.5rem);
+
+  .actions {
+    margin-top: 1rem;
+  }
+}
+
+/* ------------------------------------------------------- privacy policy, terms */
+
+.text {
+  max-width: 52rem;
+  margin-inline: auto;
+  padding: clamp(2rem, 6vw, 4rem) var(--gutter) 5rem;
+
+  h1 {
+    font-size: clamp(2rem, 4.5vw, 2.75rem);
+    letter-spacing: -0.028em;
+  }
+
+  h2 {
+    margin: 2em 0 0.5em;
+    font-size: 1.375rem;
+  }
+
+  > .small {
+    margin-top: 1.25rem;
+  }
+}
+
+/* --------------------------------------------------- the page as plain Markdown */
+
+:root:has(#as-markdown:checked) main {
+  font: 1rem / 1.75 var(--source);
+
+  h1,
+  h2,
+  h3,
+  .lead,
+  strong,
+  .small,
+  table,
+  th,
+  thead th,
+  td strong,
+  blockquote {
+    font: inherit;
+    letter-spacing: 0;
+    color: inherit;
+  }
+
+  h1,
+  h2,
+  h3,
+  strong,
+  td strong {
+    font-weight: 700;
+  }
+
+  h1 {
+    max-width: none;
+
+    .logo {
+      display: none;
+    }
+  }
+
+  :is(h1, h2, h3, strong, em, li, a, code, th, td)::before,
+  :is(strong, em, a, code, td, th)::after {
+    position: static;
+    color: var(--mark);
+    font: inherit;
+    font-weight: 400;
+  }
+
+  h1::before {
+    content: '# ' / '';
+  }
+  h2::before {
+    content: '## ' / '';
+  }
+  h3::before {
+    content: '### ' / '';
+  }
+  li {
+    padding-left: 0;
+  }
+  strong::before,
+  strong::after {
+    content: '**' / '';
+  }
+  em::before,
+  em::after {
+    content: '*' / '';
+  }
+  code {
+    background: none;
+    padding: 0;
+    font: inherit;
+  }
+  code::before,
+  code::after {
+    content: '`' / '';
+  }
+
+  a:not(.window)::before {
+    content: '[' / '';
+  }
+  a:not(.window)::after {
+    content: '](' attr(href) ')' / '';
+    overflow-wrap: anywhere;
+  }
+  a.button:not(.window *) {
+    display: inline;
+    min-height: 0;
+    background: none;
+    padding: 0;
+    color: var(--pencil);
+    font: inherit;
+    white-space: normal;
+  }
+
+  table,
+  thead,
+  tbody,
+  tr {
+    display: block;
+  }
+  th,
+  td {
+    display: inline;
+    border: 0;
+    padding: 0;
+  }
+  :is(th, td)::before {
+    content: '| ' / '';
+  }
+  :is(th, td)::after {
+    content: ' ' / '';
+  }
+  :is(th, td):last-child::after {
+    content: ' |' / '';
+  }
+  thead::after {
+    content: '| --- | --- | --- |' / '';
+    color: var(--mark);
+  }
+
+  /* The examples are pictures of the app, and stay what they are. */
+  .specimen,
+  .switch,
+  .window {
+    font-family: var(--sans);
+
+    & :is(strong, em, a, code)::before,
+    & :is(strong, em, a, code)::after {
+      content: none;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@media print {
+  .bar nav,
+  .switch,
+  .stage {
+    display: none;
+  }
+}

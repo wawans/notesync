@@ -1,0 +1,61 @@
+/* Fonts and colors, for the app and for the public pages. */
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource-variable/ibm-plex-sans/wght-italic.css';
+@import '@fontsource/ia-writer-quattro/400.css';
+@import '@fontsource/ia-writer-quattro/400-italic.css';
+@import '@fontsource/ia-writer-quattro/700.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
+/*
+ * Editors used to mark up manuscripts with a light blue pencil, because that blue did not show up
+ * in print. Markdown works the same way: the marks are there for the writer and gone in the
+ * result. So everything that is syntax here is written in pencil blue.
+ */
+:root {
+  color-scheme: light;
+  --sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  /* For Markdown as plain text. */
+  --source: 'iA Writer Quattro', 'IBM Plex Mono', ui-monospace, monospace;
+  --desk: oklch(0.957 0.007 236);
+  --tray: oklch(0.977 0.004 236);
+  --paper: oklch(0.995 0.001 236);
+  --ink: oklch(0.27 0.035 256);
+  --ink-soft: oklch(0.45 0.028 252);
+  --ink-faint: oklch(0.53 0.022 248);
+  --line: oklch(0.9 0.009 238);
+  --line-strong: oklch(0.82 0.014 238);
+  --pencil: oklch(0.53 0.118 236);
+  --mark: oklch(0.55 0.1 232);
+  --wash: oklch(0.53 0.118 236 / 0.09);
+  --wash-strong: oklch(0.53 0.118 236 / 0.16);
+  --red: oklch(0.54 0.185 27);
+  --red-wash: oklch(0.54 0.185 27 / 0.09);
+  --marker: oklch(0.92 0.145 100);
+  --code: oklch(0.966 0.006 236);
+  --shadow: oklch(0.3 0.05 256 / 0.14);
+  --veil: oklch(0.3 0.04 256 / 0.28);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --desk: oklch(0.182 0.011 250);
+  --tray: oklch(0.2 0.011 250);
+  --paper: oklch(0.223 0.011 250);
+  --ink: oklch(0.91 0.01 240);
+  --ink-soft: oklch(0.75 0.014 242);
+  --ink-faint: oklch(0.69 0.016 244);
+  --line: oklch(0.3 0.012 248);
+  --line-strong: oklch(0.4 0.014 248);
+  --pencil: oklch(0.76 0.098 230);
+  --mark: oklch(0.65 0.085 232);
+  --wash: oklch(0.76 0.098 230 / 0.1);
+  --wash-strong: oklch(0.76 0.098 230 / 0.19);
+  --red: oklch(0.71 0.155 25);
+  --red-wash: oklch(0.71 0.155 25 / 0.13);
+  --marker: oklch(0.5 0.1 95);
+  --code: oklch(0.255 0.012 250);
+  --shadow: oklch(0 0 0 / 0.45);
+  --veil: oklch(0.1 0.01 250 / 0.6);
+}

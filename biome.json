@@ -23,7 +23,7 @@
   },
   "overrides": [
     {
-      "includes": ["src/styles/**"],
+      "includes": ["src/styles/**", "src/site/**"],
       "linter": {
         "rules": {
           "complexity": { "noImportantStyles": "off" },

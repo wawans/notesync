@@ -26,6 +26,7 @@ import { headingsOf, isCodeAt } from '@/markdown/render.ts';
 import { closeDialog, openDialog } from './dialogs.ts';
 import { findTarget } from './media.ts';
 import { latestDate } from './notes.ts';
+import { mayAddNote } from './plan.ts';
 import { currentRoute, navigate } from './route.ts';
 import { getServices } from './services.ts';
 
@@ -154,6 +155,7 @@ function offerToCreate(path: string, folderId: Id | null): void {
     action: {
       label: 'Create it',
       onClick: () => {
+        if (!mayAddNote()) return;
         const place = names.length > 0 ? folderAt(library, names, folderId) : folderId;
         openItem(library.createNote({ title, folderId: place }).id);
       },

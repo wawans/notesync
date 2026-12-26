@@ -40,6 +40,8 @@ const server = serve(
     } else if (config.publicUrl) {
       console.log(`Authorized redirect URI: ${config.publicUrl}/api/auth/callback`);
     }
+    if (config.operator) console.log('The homepage, the privacy policy and the terms are public.');
+    if (config.sales?.isTest) console.log('Plans are sold in the sandbox of Polar, without money.');
   },
 );
 

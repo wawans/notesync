@@ -77,8 +77,18 @@ jobs:
       - run: docker compose up --detach --no-build --wait --wait-timeout 60 notesync
       - name: Ask it for the app and for the state of the sign-in
         run: |
-          curl --fail --silent http://localhost:8080/ | grep '<title>NoteSync</title>'
+          curl --fail --silent --location http://localhost:8080/ | grep '<title>NoteSync</title>'
           curl --fail --silent http://localhost:8080/api/auth/session | grep '"configured":false'
+      - name: Open it to the public, and ask it for the homepage
+        env:
+          OPERATOR_NAME: Example
+          OPERATOR_EMAIL: hello@example.com
+        run: |
+          docker compose up --detach --no-build --wait --wait-timeout 60 notesync
+          curl --fail --silent http://localhost:8080/ | grep 'Markdown notes that live in your own Google Drive'
+          curl --fail --silent http://localhost:8080/privacy | grep 'hello@example.com'
+          curl --fail --silent http://localhost:8080/licenses.txt | grep 'react'
+          curl --fail --silent http://localhost:8080/app | grep '<title>NoteSync</title>'
       - if: failure()
         run: docker compose logs notesync
 

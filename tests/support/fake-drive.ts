@@ -139,6 +139,8 @@ export class FakeDrive {
   readonly unlisted = new Set<string>();
   /** File IDs this app is not allowed to change. */
   readonly readOnly = new Set<string>();
+  /** File IDs that belong to other people, who have shared them. */
+  readonly foreign = new Set<string>();
   /** File IDs this app knows nothing about, until someone picks them in Google's own window. */
   readonly hidden = new Set<string>();
   /** Large files that are on their way, by the ID in their address. */
@@ -537,7 +539,12 @@ export class FakeDrive {
       if (this.unlisted.has(file.id) || this.hidden.has(file.id)) return false;
       if (q.includes('trashed = false') && file.trashed) return false;
       if (q.includes(`mimeType = '${FOLDER}'`) && file.mimeType !== FOLDER) return false;
-      if (property && file.appProperties[property[1] as string] !== property[2]) return false;
+      if (property) {
+        // The real one does not look at the files of other people here, whatever their marks say.
+        if (this.foreign.has(file.id)) return false;
+        if (file.appProperties[property[1] as string] !== property[2]) return false;
+      }
+      if (q === "not 'me' in owners") return this.foreign.has(file.id);
       return parents.length === 0 || parents.includes(file.parent);
     });
     // Small pages, so that paging is exercised all the time.
