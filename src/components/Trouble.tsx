@@ -55,7 +55,7 @@ export class CrashGuard extends Component<{ children: ReactNode }, { problem: st
           <Button look="primary" onClick={startAgain}>
             Start again
           </Button>
-          <Button onClick={() => void exportAll()}>Export all notes</Button>
+          <Button onClick={() => void exportAll()}>Export everything</Button>
         </div>
       </Trouble>
     );

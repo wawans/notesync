@@ -183,7 +183,7 @@ function folderAt(library: Library, names: string[], from: Id | null): Id | null
 
 const found = new Map<Id, { content: string; links: FoundLink[] }>();
 
-function linksIn({ id, content }: Note): FoundLink[] {
+export function linksIn({ id, content }: Note): FoundLink[] {
   const known = found.get(id);
   if (known?.content === content) return known.links;
   const links = findLinks(content);
@@ -282,6 +282,44 @@ function editOf(text: string, link: FoundLink, path: string, item: Item): Edit {
   return { from: start, to: whole.to, insert };
 }
 
+/** Where everything is, and the folder of the note whose links are followed. */
+interface Position {
+  places: Places;
+  folderId: Id | null;
+}
+
+/**
+ * Returns the text of a note with links that lead to the same things as before. Those that do so
+ * anyway stay as they are. `itemOf` knows what everything is called now.
+ */
+export function relink(
+  note: Note,
+  before: Position,
+  after: Position,
+  itemOf: (id: Id) => Item | undefined,
+): string {
+  const { content } = note;
+  const edits = linksIn(note).flatMap((link): Edit[] => {
+    const old = before.places.locate(link.path, before.folderId);
+    const item = old && after.places.get(old.id) && itemOf(old.id);
+    if (!item) return [];
+    const now = after.places.locate(link.path, after.folderId);
+    const isLoose = link.style === 'wiki' || !old.isExact;
+    const isAsGood = now?.isExact || (isLoose && (old.isGuess || !now?.isGuess));
+    if (now?.id === item.id && isAsGood) return [];
+    const path = pathTo(link, item, after.folderId, after.places, old.isExact);
+    return path === null ? [] : [editOf(content, link, path, item)];
+  });
+  let text = '';
+  let end = 0;
+  for (const { from, to, insert } of edits) {
+    if (isCodeAt(content, from)) continue;
+    text += content.slice(end, from) + insert;
+    end = to;
+  }
+  return text + content.slice(end);
+}
+
 /**
  * Corrects every link that leads somewhere else since something got another name or place. `before`
  * is how things were when the links were right. Returns the number of notes that were changed.
@@ -293,29 +331,12 @@ export function correctLinks(library: Library, before: Places): number {
     let count = 0;
     for (const note of [...library.notes.values()]) {
       if (note.trashedAt !== null || note.purged) continue;
-      const { content, folderId } = note;
-      const formerFolder = (before.get(note.id) ?? note).folderId;
-      const edits = linksIn(note).flatMap((link): Edit[] => {
-        const old = before.locate(link.path, formerFolder);
-        const item = old && after.get(old.id) && library.item(old.id);
-        if (!item) return [];
-        const now = after.locate(link.path, folderId);
-        const isLoose = link.style === 'wiki' || !old.isExact;
-        const isAsGood = now?.isExact || (isLoose && (old.isGuess || !now?.isGuess));
-        if (now?.id === item.id && isAsGood) return [];
-        const path = pathTo(link, item, folderId, after, old.isExact);
-        return path === null ? [] : [editOf(content, link, path, item)];
-      });
-      const right = edits.length > 0 ? edits.filter(({ from }) => !isCodeAt(content, from)) : [];
-      if (right.length === 0) continue;
-      let text = '';
-      let end = 0;
-      for (const { from, to, insert } of right) {
-        text += content.slice(end, from) + insert;
-        end = to;
-      }
+      const { folderId } = note;
+      const former = { places: before, folderId: (before.get(note.id) ?? note).folderId };
+      const text = relink(note, former, { places: after, folderId }, (id) => library.item(id));
+      if (text === note.content) continue;
       // Nobody has edited the note, so it stays where it is in the list.
-      library.setContent(note.id, text + content.slice(end), note.updatedAt);
+      library.setContent(note.id, text, note.updatedAt);
       count++;
     }
     return count;

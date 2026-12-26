@@ -1,9 +1,10 @@
 import type { Insertion } from '@/editor/insert.ts';
-import { type Attachment, type Id, type Item, isAttachment } from '@/library/types.ts';
+import { type Attachment, type Id, isAttachment } from '@/library/types.ts';
+import { importDropped } from './actions.ts';
 import { addFiles, markdownFor, reportFileError } from './files.ts';
+import { hasFolder, importCollection, incomingFile, MARKDOWN_FILE } from './import.ts';
 import { linkTo } from './links.ts';
 import { getServices } from './services.ts';
-import { importNotes, MARKDOWN_FILE, readFiles } from './transfer.ts';
 
 /** Marks a note or file of this library that is dragged out of a list. */
 export const DRAG_TYPE = 'application/x-notesync';
@@ -31,6 +32,11 @@ export function receive(data: DataTransfer, noteId: Id): Promise<Insertion[]> | 
     const link = { text: linkTo(dragged, folderId), isShown: false };
     return Promise.resolve([isAttachment(dragged) ? markdownFor(dragged, folderId) : link]);
   }
+  if (hasFolder(data)) {
+    // That is too much for a note, but not for the library.
+    void importDropped(data);
+    return Promise.resolve([]);
+  }
   const files = [...data.files];
   return isMoreThanText(data, files) ? insertFiles(files, noteId) : null;
 }
@@ -42,12 +48,13 @@ export async function insertFiles(files: readonly File[], noteId: Id): Promise<I
   const home = () => library.notes.get(noteId)?.folderId ?? null;
   try {
     const added = await addFiles(files.filter((file) => !isNote(file)));
-    const { files: notes } = await readFiles(files.filter(isNote));
-    const ids = importNotes(library, notes, home());
-    return files.map((file) => {
+    const notes = files.filter(isNote).map((file) => incomingFile(file));
+    const collection = { files: notes, folders: [], unreadable: [] };
+    const { ids } = await importCollection(library, collection, { into: home() });
+    return files.flatMap((file) => {
       if (!isNote(file)) return markdownFor(added.shift() as Attachment, home());
-      const note = library.item(ids.shift() ?? '') as Item;
-      return { text: linkTo(note, home()), isShown: false };
+      const note = library.item(ids.shift() ?? '');
+      return note ? { text: linkTo(note, home()), isShown: false } : [];
     });
   } catch (error) {
     reportFileError(error);

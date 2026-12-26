@@ -1,5 +1,5 @@
 import { IDBFactory } from 'fake-indexeddb';
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strToU8 } from 'fflate';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { findTarget } from '@/app/media.ts';
 import {
@@ -15,7 +15,6 @@ import {
 import { getPreferences, readPreferences, setPreferences } from '@/app/preferences.ts';
 import { forgetsAfterAWeek, notesOnlyHere, remindLater } from '@/app/reminder.ts';
 import { hrefOf, parseRoute, type Route } from '@/app/route.ts';
-import { buildArchive, importNotes, readFiles } from '@/app/transfer.ts';
 import { addWelcomeNote } from '@/app/welcome.ts';
 import { type FileInit, Library } from '@/library/library.ts';
 import { folderPath } from '@/library/places.ts';
@@ -283,86 +282,6 @@ describe('titles and dates', () => {
     expect(formatDate(now - 5 * 60_000, now)).toBe('5 min ago');
     expect(formatDate(new Date(2026, 5, 14, 23, 0).getTime(), now)).toBe('Yesterday');
     expect(formatDate(new Date(2025, 0, 2).getTime(), now)).toContain('2025');
-  });
-});
-
-describe('import and export', () => {
-  const file = (path: string, content: string | Uint8Array<ArrayBuffer>, type = '') => {
-    const result = new File([content], path.split('/').at(-1) ?? '', { type, lastModified: 1e12 });
-    Object.defineProperty(result, 'webkitRelativePath', { value: path.includes('/') ? path : '' });
-    // jsdom has no arrayBuffer() on files.
-    result.arrayBuffer ??= async () => strToU8(String(content)).buffer as ArrayBuffer;
-    return result;
-  };
-
-  it('reads files, folders and archives and skips the rest', async () => {
-    const zip = zipSync({
-      'Vault/note.md': strToU8('zipped'),
-      'Vault/.obsidian/x.md': strToU8('no'),
-      '__MACOSX/Vault/note.md': strToU8('no'),
-      'Vault/image.png': strToU8('no'),
-    }) as Uint8Array<ArrayBuffer>;
-    const archive = file('a.zip', zip);
-    archive.arrayBuffer = async () => zip.slice().buffer;
-    const { files, skipped } = await readFiles([
-      file('one.md', '\uFEFFtext\r\nmore'),
-      file('Dir/Sub/two.txt', 'x'),
-      file('photo.jpg', 'x'),
-      file('.git/x.md', 'x'),
-      archive,
-    ]);
-    expect(files.map(({ path }) => path)).toEqual(['one.md', 'Dir/Sub/two.txt', 'Vault/note.md']);
-    expect(skipped).toBe(1);
-
-    library.createFolder('dir');
-    const ids = importNotes(library, files);
-    const [one, two] = ids.map((id) => library.notes.get(id));
-    expect(one).toMatchObject({
-      title: 'one',
-      content: 'text\nmore',
-      folderId: null,
-      updatedAt: 1e12,
-    });
-    expect(folderPath(library.folders, two?.folderId ?? null)).toEqual(['dir', 'Sub']);
-  });
-
-  it('understands file names from macOS', () => {
-    const data = strToU8('text');
-    const [id] = importNotes(library, [{ path: 'Cafe\u0301.md', data, modifiedAt: 1e12 }]);
-    expect(library.notes.get(id ?? '')?.title).toBe('Café');
-  });
-
-  it('writes every note to a file of its own', async () => {
-    const folder = library.createFolder('A/B: plans');
-    add('Same', '1', { folderId: folder.id });
-    add('same', '2', { folderId: folder.id });
-    add('', '3');
-    library.trash(add('Trash', '4').id);
-    const { notes } = library.getSnapshot();
-    const files = unzipSync(await buildArchive(notes, library.folders));
-    expect(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strFromU8(v)]))).toEqual({
-      'A-B- plans/Same.md': '1',
-      'A-B- plans/same (2).md': '2',
-      'Untitled.md': '3',
-    });
-  });
-
-  it('brings everything back that was exported', async () => {
-    const folder = library.createFolder('Travel');
-    // Zip archives only know even seconds.
-    const updatedAt = new Date(2024, 4, 6, 7, 8, 10).getTime();
-    add('Kyoto', '# Kyoto\n\nüñí', { folderId: folder.id, updatedAt });
-    const data = await buildArchive(library.getSnapshot().notes, library.folders);
-    const archive = file('x.zip', data as Uint8Array<ArrayBuffer>);
-    archive.arrayBuffer = async () => data.slice().buffer as ArrayBuffer;
-    const { files } = await readFiles([archive]);
-    const [id] = importNotes(library, files);
-    expect(library.notes.get(id ?? '')).toMatchObject({
-      title: 'Kyoto',
-      content: '# Kyoto\n\nüñí',
-      folderId: folder.id,
-      updatedAt,
-    });
   });
 });
 

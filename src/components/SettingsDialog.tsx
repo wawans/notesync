@@ -251,8 +251,9 @@ function FilesSection() {
   return (
     <div className="space-y-3">
       <p className="text-soft">
-        Import Markdown and text files, folders of them, or a zip archive. Exporting saves all notes
-        as Markdown files in their folders.
+        Bring in Markdown files, or a whole folder with everything in it, such as an Obsidian vault.
+        A zip archive of the folder works as well. Exporting saves all notes and files the same way,
+        for any other app.
       </p>
       <div className="flex flex-wrap gap-2">
         <input
@@ -260,7 +261,6 @@ function FilesSection() {
           type="file"
           multiple
           hidden
-          accept=".md,.markdown,.mdown,.mkd,.txt,.zip,text/markdown,text/plain,application/zip"
           onChange={(event) => take(event.target)}
         />
         <input
@@ -282,7 +282,7 @@ function FilesSection() {
         </Button>
         <Button onClick={() => void exportAll()}>
           <FileDown size={14} aria-hidden="true" />
-          Export all notes
+          Export everything
         </Button>
       </div>
     </div>

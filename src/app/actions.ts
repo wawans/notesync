@@ -1,5 +1,6 @@
 import { toast } from 'sonner';
 import type { Library } from '@/library/library.ts';
+import { formatSize } from '@/library/media.ts';
 import { cleanTitle, diskName, displayTitle } from '@/library/names.ts';
 import {
   type Attachment,
@@ -10,13 +11,22 @@ import {
   isItemDirty,
 } from '@/library/types.ts';
 import { confirm, openDialog } from './dialogs.ts';
-import { addFiles, downloadFile, freeName, reportFileError } from './files.ts';
+import { download, exportLibrary } from './export.ts';
+import { addFiles, downloadFile, freeName, LARGEST_FILE, reportFileError } from './files.ts';
+import {
+  type Collection,
+  collectDropped,
+  collectFiles,
+  type Imported,
+  importCollection,
+  undoImport,
+} from './import.ts';
+import { startJob } from './job.ts';
 import { keepLinks, notesWithLinkTo, targetsOf } from './links.ts';
 import { titleFromContent } from './notes.ts';
 import { getEditingMode, getPreferences, setPreferences } from './preferences.ts';
 import { currentRoute, navigate, sameView, type View } from './route.ts';
 import { getServices } from './services.ts';
-import { buildArchive, download, type IncomingFile, importNotes, readFiles } from './transfer.ts';
 
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count.toLocaleString()} ${count === 1 ? one : many}`;
@@ -200,7 +210,10 @@ export function purgeOldTrash(now = Date.now()): void {
 
 export function downloadItem(item: Item): void {
   if (isAttachment(item)) void downloadFile(item);
-  else download(`${diskName(item.title)}.md`, item.content, 'text/markdown;charset=utf-8');
+  else {
+    const type = 'text/markdown;charset=utf-8';
+    download(`${diskName(item.title)}.md`, new Blob([item.content], { type }));
+  }
 }
 
 export function moveItem(id: Id, folderId: Id | null): void {
@@ -298,48 +311,133 @@ export async function addToLibrary(files: readonly File[]): Promise<void> {
   }
 }
 
-export async function importFiles(source: Iterable<File>): Promise<void> {
-  const { library } = getServices();
-  let found: { files: IncomingFile[]; skipped: number };
-  try {
-    found = await readFiles(source);
-  } catch {
-    toast.error('These files could not be read.');
-    return;
-  }
-  const { files, skipped } = found;
-  if (!files.length) {
-    toast.error('No Markdown or text files found.');
-    return;
-  }
-  const { view } = currentRoute();
-  const into = view.type === 'folder' ? view.id : null;
-  const ids = importNotes(library, files, into);
-  toast.success(
-    `Imported ${plural(ids.length, 'note')}${skipped ? `, skipped ${plural(skipped, 'other file')}` : ''}`,
-  );
-  if (ids.length === 1 && ids[0]) navigate({ view, itemId: ids[0] });
+/** “a.png”, or "3 files", with the first of their names. */
+function nameFiles(paths: readonly string[]): { subject: string; names: string } {
+  const names = paths.map((path) => `“${path.split('/').at(-1)}”`);
+  const [only = ''] = names;
+  if (names.length === 1) return { subject: only, names: '' };
+  const some = names.slice(0, 3).join(', ');
+  const rest = names.length > 3 ? ' and others' : '';
+  return { subject: plural(names.length, 'file'), names: `: ${some}${rest}` };
 }
+
+/** What someone should know about an import, apart from how much came in. */
+function remarksOn({ added, known, tooLarge, unreadable }: Imported): string {
+  const remarks: string[] = [];
+  if (known > 0 && added.length > 0) {
+    remarks.push(`${plural(known, 'other')} ${known === 1 ? 'was' : 'were'} here already.`);
+  }
+  if (unreadable.length > 0) {
+    const { subject, names } = nameFiles(unreadable);
+    remarks.push(`${subject} could not be read${names}.`);
+  }
+  if (tooLarge.length > 0) {
+    const { subject, names } = nameFiles(tooLarge);
+    const isOne = tooLarge.length === 1;
+    remarks.push(
+      `${subject} ${isOne ? 'is' : 'are'} larger than ${formatSize(LARGEST_FILE)}${names}.`,
+    );
+  }
+  return remarks.join(' ');
+}
+
+function takeBack(imported: Imported): void {
+  const { library } = getServices();
+  for (const id of imported.added) closeIfOpen(id);
+  undoImport(library, imported);
+  const { view, itemId } = currentRoute();
+  const isGone = view.type === 'folder' && library.folders.get(view.id)?.deletedAt !== null;
+  if (isGone) navigate({ view: { type: 'all' }, itemId }, { replace: true });
+  toast('What was imported is in the trash now.');
+}
+
+/** Shows no more folders than this at once. */
+const MOST_OPEN_FOLDERS = 20;
+
+/** The folders of a large collection would fill the sidebar, and then some. */
+function closeFolders({ addedFolders, home }: Imported): void {
+  if (addedFolders.length <= MOST_OPEN_FOLDERS) return;
+  const { closedFolders } = getPreferences();
+  const others = addedFolders.filter((id) => id !== home);
+  setPreferences({ closedFolders: [...closedFolders, ...others] });
+}
+
+async function runImport(collecting: Promise<Collection>): Promise<void> {
+  const { library } = getServices();
+  const start = currentRoute();
+  const { view } = start;
+  const job = startJob('Importing');
+  try {
+    const collection = await collecting;
+    const into = view.type === 'folder' ? view.id : null;
+    const imported = await importCollection(library, collection, { into, ...job });
+    const { added, home, known, tooLarge, unreadable } = imported;
+    const items = added.flatMap((id) => library.item(id) ?? []);
+    const description = remarksOn(imported);
+    const hasProblem = tooLarge.length + unreadable.length > 0;
+    const duration = hasProblem ? 20_000 : 10_000;
+    if (items.length === 0) {
+      if (known > 0) toast('Everything is here already', { description, duration });
+      else toast.error('There is nothing to import', { description, duration });
+      return;
+    }
+    closeFolders(imported);
+    const show = hasProblem ? toast.warning : toast.success;
+    show(`Imported ${countItems(items)}`, {
+      description,
+      duration,
+      action: { label: 'Undo', onClick: () => takeBack(imported) },
+    });
+    // It may have taken a while, and whoever does something else by now should not be disturbed.
+    if (currentRoute() !== start) return;
+    if (home !== null) navigate({ view: { type: 'folder', id: home }, itemId: null });
+    else if (added.length === 1 && added[0]) navigate({ view, itemId: added[0] });
+  } catch (error) {
+    if (job.signal.aborted) toast('The import was cancelled. Nothing has changed.');
+    else reportFileError(error);
+  } finally {
+    job.end();
+  }
+}
+
+/** For single files, for everything in a folder, and for archives. */
+export const importFiles = (files: Iterable<File>): Promise<void> => runImport(collectFiles(files));
 
 /** For what was dropped beside a note. */
-export async function importDropped(data: DataTransfer): Promise<void> {
-  await importFiles([...data.files]);
-}
+export const importDropped = (data: DataTransfer): Promise<void> => runImport(collectDropped(data));
 
-export async function exportAll(): Promise<void> {
-  const { library } = getServices();
-  const { notes } = library.getSnapshot();
-  const count = notes.filter((note) => note.trashedAt === null).length;
-  if (!count) {
+/** Saves everything as an archive. Returns false if that did not work. */
+export async function exportAll(): Promise<boolean> {
+  const { library, sync } = getServices();
+  if (!library.items().some(({ trashedAt }) => trashedAt === null)) {
     toast('There is nothing to export yet.');
-    return;
+    return false;
   }
-  const data = await buildArchive(notes, library.folders);
-  const today = new Date();
-  const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
-    .map((part) => String(part).padStart(2, '0'))
-    .join('-');
-  download(`NoteSync ${date}.zip`, data as Uint8Array<ArrayBuffer>, 'application/zip');
+  const job = startJob('Exporting');
+  try {
+    const { archive, missing } = await exportLibrary(library, (file) => sync.loadFile(file), job);
+    const today = new Date();
+    const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+      .map((part) => String(part).padStart(2, '0'))
+      .join('-');
+    download(`NoteSync ${date}.zip`, archive);
+    if (missing.length > 0) {
+      const { subject, names } = nameFiles(missing);
+      toast.warning(`${subject} ${isAre(missing.length)} missing in the archive`, {
+        description: `Only Google Drive has ${missing.length === 1 ? 'it' : 'them'}, and it can’t be reached right now${names}.`,
+        duration: 20_000,
+      });
+    }
+    return true;
+  } catch (error) {
+    if (!job.signal.aborted) {
+      console.error('Could not export', error);
+      toast.error('The export did not work. The browser may be short of memory or space.');
+    }
+    return false;
+  } finally {
+    job.end();
+  }
 }
 
 /* ------------------------------------------------------------------ sync */

@@ -1,7 +1,9 @@
-import { fileNameOf, nameKey, titleFromFileName } from './names.ts';
+import { exactKey, fileNameOf, nameKey, titleFromFileName } from './names.ts';
 import { type Folder, type Id, type Item, isAttachment } from './types.ts';
 
 type Folders = ReadonlyMap<Id, Folder>;
+/** Makes names equal that mean the same. */
+type KeyOf = (name: string) => string;
 
 /** The names from the top level down, like "Work / Clients". Empty at the top level. */
 export function folderPath(folders: Folders, id: Id | null): string[] {
@@ -36,8 +38,6 @@ export interface Place {
 
 const NOTE_ENDING = '.md';
 
-const keyOf = (item: Item): string => nameKey(item.title) + (isAttachment(item) ? '' : NOTE_ENDING);
-
 const depthOf = (folder: string): number => folder.split('/').length;
 
 const isSameFolder = (a: Folder, b: Folder | undefined): boolean =>
@@ -49,21 +49,29 @@ const isSameFolder = (a: Folder, b: Folder | undefined): boolean =>
  */
 export class Places {
   readonly #folders: Folders;
+  readonly #keyOf: KeyOf;
   readonly #entries = new Map<Id, Entry>();
   /** Notes are in here twice, with and without ".md". */
   readonly #byName = new Map<string, Entry[]>();
   readonly #folderKeys = new Map<Id | null, string>();
 
-  private constructor(folders: Folders, items: readonly Item[], known: Places | null) {
+  private constructor(
+    folders: Folders,
+    items: readonly Item[],
+    known: Places | null = null,
+    keyOf: KeyOf = nameKey,
+  ) {
     this.#folders = new Map(folders);
+    this.#keyOf = keyOf;
     for (const item of items) {
       if (item.trashedAt !== null || item.purged) continue;
       const old = known ? known.#entries.get(item.id) : undefined;
-      const name = old?.item.title === item.title ? old.name : keyOf(item);
+      const ending = isAttachment(item) ? '' : NOTE_ENDING;
+      const name = old?.item.title === item.title ? old.name : keyOf(item.title) + ending;
       const entry = { item, folder: this.folderKey(item.folderId), name };
       this.#entries.set(item.id, entry);
       this.#add(name, entry);
-      if (!isAttachment(item)) this.#add(name.slice(0, -NOTE_ENDING.length), entry);
+      if (ending) this.#add(name.slice(0, -ending.length), entry);
     }
   }
 
@@ -71,6 +79,11 @@ export class Places {
   static of(folders: Folders, items: readonly Item[], known: Places | null = null): Places {
     const isRight = known ? known.#isRight(folders, items) : false;
     return known && isRight ? known : new Places(folders, items, known);
+  }
+
+  /** Finds only what other apps would find as well. They don't forgive a wrong character. */
+  static forOthers(folders: Folders, items: readonly Item[]): Places {
+    return new Places(folders, items, null, exactKey);
   }
 
   #isRight(folders: Folders, items: readonly Item[]): boolean {
@@ -102,7 +115,7 @@ export class Places {
     let key = this.#folderKeys.get(id);
     if (key === undefined) {
       key = folderPath(this.#folders, id)
-        .map((name) => `${nameKey(name)}/`)
+        .map((name) => `${this.#keyOf(name)}/`)
         .join('');
       this.#folderKeys.set(id, key);
     }
@@ -123,11 +136,11 @@ export class Places {
     const parts = path.split('/').filter((part) => part !== '' && part !== '.');
     const last = parts.pop();
     if (!last || last === '..' || path.endsWith('/')) return null;
-    const candidates =
-      this.#byName.get(nameKey(last)) ?? this.#byName.get(nameKey(titleFromFileName(last))) ?? [];
+    const named = (name: string) => this.#byName.get(this.#keyOf(name));
+    const candidates = named(last) ?? named(titleFromFileName(last)) ?? [];
     if (candidates.length === 0) {
       // The slash can be a part of the name.
-      const [entry] = (parts.length > 0 && this.#byName.get(nameKey(path))) || [];
+      const [entry] = (parts.length > 0 && named(path)) || [];
       return entry ? { id: entry.item.id, isExact: false, isGuess: true } : null;
     }
 
@@ -136,8 +149,8 @@ export class Places {
       const [best] = entries.length > 1 ? this.#sort(entries, last, own) : entries;
       return best ? { id: best.item.id, isExact: false, isGuess: false, ...how } : null;
     };
-    const relative = path.startsWith('/') ? null : follow(own, parts);
-    const fromTop = follow('', parts);
+    const relative = path.startsWith('/') ? null : this.#follow(own, parts);
+    const fromTop = this.#follow('', parts);
     const isAt = (folder: string | null) => candidates.filter((entry) => entry.folder === folder);
     const exact = choose(isAt(relative), { isExact: true }) ?? choose(isAt(fromTop));
     if (exact) return exact;
@@ -149,7 +162,7 @@ export class Places {
   }
 
   #sort(entries: Entry[], name: string, own: string): Entry[] {
-    const written = nameKey(name);
+    const written = this.#keyOf(name);
     const rank = ({ item, folder, name: key }: Entry): (number | string)[] => [
       key === written ? 0 : 1,
       folder.startsWith(own) ? 0 : 1,
@@ -166,6 +179,16 @@ export class Places {
         return at < 0 ? 0 : (a.rank[at] ?? 0) < (b.rank[at] ?? 0) ? -1 : 1;
       })
       .map(({ entry }) => entry);
+  }
+
+  /** Walks from a folder along the parts of a path. Null if that leads out of the library. */
+  #follow(start: string, parts: readonly string[]): string | null {
+    const names = start.split('/').slice(0, -1);
+    for (const part of parts) {
+      if (part !== '..') names.push(this.#keyOf(part));
+      else if (names.pop() === undefined) return null;
+    }
+    return names.map((name) => `${name}/`).join('');
   }
 
   /** The folders and the name of the file, starting at the top. */
@@ -185,13 +208,3 @@ export class Places {
 
 /** A slash in a name would divide it. */
 const asPart = (name: string): string => name.replaceAll('/', '-');
-
-/** Walks from a folder along the parts of a path. Null if that leads out of the library. */
-function follow(start: string, parts: readonly string[]): string | null {
-  const names = start.split('/').slice(0, -1);
-  for (const part of parts) {
-    if (part !== '..') names.push(nameKey(part));
-    else if (names.pop() === undefined) return null;
-  }
-  return names.map((name) => `${name}/`).join('');
-}

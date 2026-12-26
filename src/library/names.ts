@@ -9,6 +9,18 @@ export function cleanTitle(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * The same for a name that comes from somewhere else, where links use it already. macOS likes to
+ * write "é" as two characters, which looks the same, but is not equal. Everything else that can be
+ * in one line stays, such as the narrow space in the names of its screenshots.
+ */
+export function cleanName(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .replace(/[\t\n\v\f\r\u0085\u2028\u2029]+/g, ' ')
+    .trim();
+}
+
 export function displayTitle(title: string): string {
   return title.trim() || UNTITLED;
 }
@@ -30,13 +42,12 @@ export function fileNameOf(item: Item): string {
   return isAttachment(item) ? displayTitle(item.title) : fileNameFor(item.title);
 }
 
-/** macOS likes to write "é" as two characters. That looks the same, but is not equal. */
 export function attachmentTitle(fileName: string): string {
-  return displayTitle(cleanTitle(fileName.normalize('NFC')));
+  return displayTitle(cleanName(fileName));
 }
 
 export function titleFromFileName(name: string): string {
-  return displayTitle(name.normalize('NFC').replace(MARKDOWN_EXTENSION, ''));
+  return displayTitle(cleanName(name).replace(MARKDOWN_EXTENSION, ''));
 }
 
 /** The part after the last dot, in lower case. */
@@ -51,8 +62,13 @@ const safeName = (name: string): string =>
     .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '-')
     .replace(/[. ]+$/, '');
 
-/** The same for two names that can't be in one folder on many computers. */
-export const nameKey = (name: string): string => safeName(name).normalize('NFC').toLowerCase();
+/** The same for two names that no other app can tell apart. A slash would divide a name in two. */
+export const exactKey = (name: string): string =>
+  cleanName(name).replaceAll('/', '-').toLowerCase();
+
+/** The same for two names that can't be in one folder on many computers, or that look the same. */
+export const nameKey = (name: string): string =>
+  cleanTitle(safeName(name)).normalize('NFC').toLowerCase();
 
 /** Most disks allow 255 bytes. This leaves room for ".md" and for a number. */
 const LONGEST_NAME = 240;

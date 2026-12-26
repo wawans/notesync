@@ -125,6 +125,30 @@ export interface FileInit {
   updatedAt?: number;
 }
 
+type NoteInit = Partial<
+  Pick<Note, 'title' | 'content' | 'folderId' | 'pinned' | 'createdAt' | 'updatedAt' | 'rev'>
+>;
+
+/** A note that is in no library yet. */
+export function newNote(init: NoteInit = {}): Note {
+  const now = Date.now();
+  return {
+    id: newId(),
+    title: '',
+    content: '',
+    folderId: null,
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    trashedAt: null,
+    purged: false,
+    rev: newId(),
+    draftFileId: null,
+    synced: null,
+    ...init,
+  };
+}
+
 /**
  * All notes, folders and files, held in memory and written behind to IndexedDB. Only the data of
  * files stays there until someone needs it.
@@ -424,27 +448,8 @@ export class Library {
 
   // Notes and files
 
-  createNote(
-    init: Partial<
-      Pick<Note, 'title' | 'content' | 'folderId' | 'pinned' | 'createdAt' | 'updatedAt' | 'rev'>
-    > = {},
-  ): Note {
-    const now = Date.now();
-    const note: Note = {
-      id: newId(),
-      title: '',
-      content: '',
-      folderId: null,
-      pinned: false,
-      createdAt: now,
-      updatedAt: now,
-      trashedAt: null,
-      purged: false,
-      rev: newId(),
-      draftFileId: null,
-      synced: null,
-      ...init,
-    };
+  createNote(init?: NoteInit): Note {
+    const note = newNote(init);
     this.putItem(note);
     return note;
   }

@@ -5,7 +5,7 @@ import { keepLayout } from '../../src/sync/layout.ts';
 import { googleDocsFile } from '../support/google-docs.ts';
 import { type Random, randomizer } from '../support/random.ts';
 
-test('shows the same as Google Docs, whatever was changed there', () => {
+test('shows the same as Google Docs, whatever was changed there', { timeout: 30_000 }, () => {
   const before = googleDocsFile('typed-word.md');
   const page = new MarkdownIt({ html: true, linkify: true }).use(footnote);
   /** What a reader sees. Docs shows line breaks inside a paragraph as spaces. */

@@ -54,7 +54,9 @@ export function OnlyHereCard() {
             Connect Google Drive
           </Button>
         )}
-        <Button onClick={() => void exportAll().then(() => remindLater())}>Save a backup</Button>
+        <Button onClick={() => void exportAll().then((isDone) => isDone && remindLater())}>
+          Save a backup
+        </Button>
       </div>
     </section>
   );

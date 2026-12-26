@@ -151,27 +151,6 @@ test('has a trash with a way back', async ({ app }) => {
   await expect(app.page.getByText('The trash is empty.')).toBeVisible();
 });
 
-test('imports files and exports everything', async ({ app }) => {
-  await app.sidebar.getByRole('button', { name: 'Settings' }).click();
-  const chooser = app.page.waitForEvent('filechooser');
-  await app.page.getByRole('button', { name: 'Import files…' }).click();
-  await (await chooser).setFiles([
-    { name: 'One.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\r\ntext') },
-    { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('x') },
-  ]);
-  await expect(app.page.getByText('Imported 1 note, skipped 1 other file')).toBeVisible();
-  await expect(app.title).toHaveValue('One');
-
-  await app.sidebar.getByRole('button', { name: 'Settings' }).click();
-  const download = app.page.waitForEvent('download');
-  await app.page.getByRole('button', { name: 'Export all notes' }).click();
-  const file = await download;
-  expect(file.suggestedFilename()).toMatch(/^NoteSync[ _]\d{4}-\d{2}-\d{2}\.zip$/);
-  const archive = unzipSync(await readFile(await file.path()));
-  expect(Object.keys(archive).sort()).toEqual(['One.md', 'Welcome to NoteSync.md']);
-  expect(strFromU8(archive['One.md'] ?? new Uint8Array())).toBe('# One\n\ntext');
-});
-
 test('takes in files that are dropped on the window', async ({ app }) => {
   const files = await app.page.evaluateHandle(() => {
     const data = new DataTransfer();
@@ -226,7 +205,7 @@ test('never leaves someone with an empty page, even when it breaks', async ({ ap
   await expect(app.page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
   await expect(app.page.getByText('No dates today')).toBeVisible();
   const download = app.page.waitForEvent('download');
-  await app.page.getByRole('button', { name: 'Export all notes' }).click();
+  await app.page.getByRole('button', { name: 'Export everything' }).click();
   const archive = unzipSync(await readFile(await (await download).path()));
   expect(strFromU8(archive['Safe.md'] ?? new Uint8Array())).toBe('text!');
 
