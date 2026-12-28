@@ -155,6 +155,8 @@ A copy that is open to the public has [a few more](docs/hosting.md): `OPERATOR_N
 
 ## Development
 
+If you are new here, start with the [handoff](HANDOFF.md): it says where things stand, and what is easy to get wrong. What is left to do is in the [tasks](TASKS.md).
+
 ```sh
 npm run dev        # http://localhost:5180, reads .env as well
 npm test           # unit tests
