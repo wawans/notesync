@@ -18,7 +18,7 @@ Markdown notes in the browser, with a visual editor, a plain Markdown editor and
 | ----------------------------------------------------------------- | ---------------------------------------------------------- |
 | ![Markdown on the left, the preview on the right](docs/split.png) | ![The list of notes and a note on a phone](docs/phone.png) |
 
-What is finished and what comes next is in the [roadmap](ROADMAP.md). To offer NoteSync to other people, with a homepage and paid plans, see [Open NoteSync to the public](docs/hosting.md).
+What is finished and what comes next is in the [roadmap](ROADMAP.md). To offer NoteSync to other people, with a homepage and paid plans, see [Open NoteSync to the public](docs/hosting.md). No machine for Docker? [Cloudflare Pages](docs/cloudflare.md) can run a private copy for free.
 
 ## Start it
 
