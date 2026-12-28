@@ -1,8 +1,8 @@
 # Roadmap
 
-NoteSync works. Four phases turn it into a product that strangers can rely on. Each one has a goal, and is done when that is reached and nothing on its list is open.
+NoteSync works. Four milestones turn it into a product that strangers can rely on. Each one has a goal, and is done when that is reached and nothing on its list is open. The [tasks](TASKS.md) say step by step what is left, and who can do it.
 
-| Phase                            | Goal                                                         | State                                           |
+| Milestone                        | Goal                                                         | State                                           |
 | -------------------------------- | ------------------------------------------------------------ | ----------------------------------------------- |
 | [1. Trustworthy](#1-trustworthy) | Two devices sync for a week without losing anything          | Built. The week with two devices is still open. |
 | [2. Complete](#2-complete)       | An Obsidian collection with images comes in and out unharmed | Done                                            |
