@@ -9,6 +9,9 @@ interface PagesContext {
   env: Bindings;
 }
 
-/** One entry for every file in functions/ that Cloudflare turns into a route. */
-export const onRequest = ({ request, env }: PagesContext): Response | Promise<Response> =>
+/**
+ * Not called onRequest: Cloudflare would make a route of this file too. The files that are routes
+ * export it as onRequest.
+ */
+export const handle = ({ request, env }: PagesContext): Response | Promise<Response> =>
   app.fetch(request, env);
